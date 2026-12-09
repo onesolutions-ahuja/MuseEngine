@@ -68,7 +68,10 @@
   pointer-events: none; padding: 24px;
 }
 
-/* Components on the canvas */
+/* Components on the canvas. Design uses the component's own style
+   (componentVisualStyle, same as Preview) — no colour or background
+   is invented here. The old .cv-button blue fill made Design lie
+   about what Preview would show, so it is gone. */
 .cv { cursor: move; user-select: none; touch-action: none; }
 .cv-preview { cursor: default; }
 .cv-selected {
@@ -82,30 +85,14 @@
 .cv-label { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cv-placeholder { display: block; color: var(--muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cv-tag { display: block; color: var(--muted); font-size: 11px; }
-.cv-table { display: flex; flex-direction: column; gap: 4px; }
-.cv-table-head { font-weight: 600; font-size: 12px; }
-.cv-menubar { display: block; color: var(--muted); font-size: 12px; }
-.cv-button {
-  display: flex; align-items: center; justify-content: center;
-  background: var(--accent); color: #fff; border-radius: 8px;
-  text-align: center;
+/* Leaf content inside a design component fills the box and stays
+   transparent, exactly like Preview: the wrapper carries the style. */
+.cv > .studio-button, .cv > .studio-text, .cv > .studio-input-wrap,
+.cv > .studio-list, .cv > .studio-table, .cv > .studio-image,
+.cv > .studio-image-placeholder, .cv > .studio-no-data,
+.cv > .studio-menubar, .cv > .studio-container {
+  width: 100%; height: 100%;
 }
-.cv-button .cv-label { color: #fff; }
-.cv-input { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
-.cv-list, .cv-table { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
-.cv-image { background: #f5f5f7; border: 1px dashed var(--border); border-radius: 8px; display: flex; align-items: center; justify-content: center; }
-.cv-container { background: rgba(0, 0, 0, 0.02); border: 1px dashed var(--border); border-radius: 8px; }
-.cv-menubar {
-  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-  display: flex; align-items: stretch; gap: 2px; overflow: hidden;
-}
-.cv-menubar > .cv-menubar { display: none; }
-.cv-menuitem {
-  position: relative; display: flex; align-items: center; justify-content: center;
-  border-radius: 6px; text-align: center; flex-shrink: 0;
-}
-.cv-menuitem:hover { background: #f5f5f7; }
-.cv-menuitem.cv-preview:hover, .cv-preview .cv-menuitem:hover { background: #e8f0fe; cursor: pointer; }
 
 .cv-resize {
   position: absolute; right: -5px; bottom: -5px;
@@ -125,3 +112,77 @@
 }
 
 .studio-foot { margin: 0 2px; }
+
+/* VB6 code window — popup modal, centred, above the builder. */
+.code-modal-overlay {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+}
+.code-modal {
+  width: min(960px, 94vw);
+  height: min(640px, 88vh);
+  display: flex; flex-direction: column;
+}
+.code-modal .ce-panel { flex: 1; min-height: 0; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25); }
+
+/* App settings / new-app dialog — same centred modal pattern. */
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(0, 0, 0, 0.35);
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+}
+.modal-card {
+  width: min(560px, 94vw);
+  max-height: 88vh; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 20px 22px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+}
+.modal-card h2 { font-size: 16px; margin: 0 0 4px; }
+.modal-card label { display: block; font-size: 13px; font-weight: 600; margin-top: 12px; }
+.modal-card label input, .modal-card label select { display: block; width: 100%; margin-top: 4px; font-weight: 400; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+
+/* My Apps list */
+.apps-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px; margin-top: 16px;
+}
+.app-card {
+  text-align: left; background: var(--surface);
+  border: 1px solid var(--border); border-radius: 12px;
+  padding: 16px; cursor: pointer; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.app-card:hover { background: #f5f5f7; }
+.app-card h3 { font-size: 15px; margin: 0 0 4px; }
+.app-card-new {
+  border-style: dashed; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 4px;
+  min-height: 120px; color: var(--accent); font-weight: 600;
+}
+.app-card-new .plus { font-size: 28px; line-height: 1; }
+
+/* Colour picker row in the property panel */
+.colour-field { display: flex; gap: 6px; align-items: center; }
+.colour-field input[type="color"] {
+  width: 36px; height: 32px; padding: 2px; margin: 0;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); cursor: pointer; flex-shrink: 0;
+}
+.colour-field input[type="text"] { margin: 0; min-width: 0; flex: 1; }
+.colour-swatches { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.colour-swatch {
+  width: 22px; height: 22px; border-radius: 6px;
+  border: 1px solid var(--border); cursor: pointer; padding: 0;
+}
+.colour-swatch[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.colour-transparent {
+  width: auto; height: 22px; padding: 0 8px; font-size: 11px;
+  border-radius: 6px; border: 1px solid var(--border);
+  background: #fff; cursor: pointer;
+  background-image: linear-gradient(45deg, #eee 25%, transparent 25%, transparent 75%, #eee 75%), linear-gradient(45deg, #eee 25%, transparent 25%, transparent 75%, #eee 75%);
+  background-size: 8px 8px; background-position: 0 0, 4px 4px;
+}

@@ -289,6 +289,28 @@ public sealed class VbCompilerTests
     }
 
     [Fact]
+    public void CompileEventHandler_With_Known_Variables_Accepts_Declared_Page_Variable()
+    {
+        // VB6 (General)/(Declarations): Dim Total As Integer on the page,
+        // then a page OnLoad that uses Total without a Dim of its own.
+        // Without the known-variables scope this fails as undeclared.
+        var known = new Dictionary<string, string> { ["Total"] = "Integer" };
+        var result = new VbCodeCompiler().CompileEventHandler("Total = Total + 1", "OnLoad", known);
+
+        Assert.True(result.Success);
+        Assert.Empty(result.Diagnostics);
+    }
+
+    [Fact]
+    public void CompileEventHandler_Without_Known_Variables_Still_Rejects_Undeclared_Variable()
+    {
+        var result = new VbCodeCompiler().CompileEventHandler("Total = Total + 1", "OnLoad");
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Diagnostics, d => d.Message.Contains("Total"));
+    }
+
+    [Fact]
     public void Empty_Code_Throws()
     {
         Assert.Throws<ArgumentException>(() => new VbCodeCompiler().Compile("  "));

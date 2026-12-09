@@ -34,6 +34,10 @@ public sealed class TypeScriptConverter
             ["OnSubmit"] = "onSubmit",
             ["OnFocus"] = "onFocus",
             ["OnBlur"] = "onBlur",
+            // Page events (VB6 form style): a page also runs code when
+            // it is shown (OnActivate) and when it is left (OnUnload).
+            ["OnActivate"] = "onActivate",
+            ["OnUnload"] = "onUnload",
         };
 
     /// <summary>Converts one component's events, navigation and bindings to TypeScript.</summary>
@@ -97,7 +101,7 @@ public sealed class TypeScriptConverter
         }
 
         // Events, in the order the design model lists them.
-        var eventOrder = new[] { "OnClick", "OnLoad", "OnChange", "OnSubmit", "OnFocus", "OnBlur" };
+        var eventOrder = new[] { "OnClick", "OnLoad", "OnChange", "OnSubmit", "OnFocus", "OnBlur", "OnActivate", "OnUnload" };
         foreach (var eventName in eventOrder)
         {
             if (!component.Events.TryGetValue(eventName, out var vbCode))

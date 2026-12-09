@@ -103,8 +103,87 @@ public sealed class StudioPublishBuilder
             }
         }
 
+        // --- Page code: one handler file per page that has code, plus
+        // the page's declarations shared by its handlers. Page events
+        // run in the published app through the same converter as
+        // component events, with a synthetic "page" input named
+        // "<Page>Page"; its handlers live under pageName|__page__.
+        var pageDeclarations = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var page in parsed.CSharpApp.Pages)
+        {
+            var pageKey = page.Name + "|__page__";
+            var pageEvents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (page.Events is not null)
+            {
+                foreach (var (kind, code) in page.Events)
+                {
+                    pageEvents[kind.ToString()] = code;
+                }
+            }
+
+            var pageResult = tsConverter.ConvertComponent(new TsComponentInput(
+                "page", page.Name + "Page",
+                new Dictionary<string, string>(), new Dictionary<string, string>(), pageEvents));
+            if (!pageResult.Success)
+            {
+                foreach (var d in pageResult.Diagnostics)
+                {
+                    diagnostics.Add(new BuildDiagnostic(
+                        d.Code, d.Message, page.Name, null,
+                        d.Code == "TS_BAD_BINDING" ? "incomplete-formula" : "error"));
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(pageResult.TypeScript))
+            {
+                var pageFileName = UniqueHandlerName(page.Name + "Page", usedHandlerNames);
+                files.Add(new BuiltFile($"handlers/{pageFileName}", pageResult.TypeScript));
+                tsByComponent[pageKey] = pageResult.TypeScript;
+            }
+
+            // Page declarations: simple Dim/Const lines become `let` /
+            // `const` lines at the top of the page handler IIFE, so
+            // every handler on the page shares them. A line that cannot
+            // be converted is never dropped silently: it is reported
+            // and Publish blocks.
+            if (!string.IsNullOrWhiteSpace(page.Declarations))
+            {
+                var jsLines = new StringBuilder();
+                foreach (var rawLine in page.Declarations.Split('\n'))
+                {
+                    var line = rawLine.TrimEnd('\r');
+                    if (VbDeclarationTranslator.IsBlankOrComment(line))
+                    {
+                        continue;
+                    }
+
+                    if (VbDeclarationTranslator.TryTranslateToJavaScript(line, out var js, out var error))
+                    {
+                        jsLines.AppendLine("  " + js);
+                    }
+                    else
+                    {
+                        diagnostics.Add(new BuildDiagnostic(
+                            "PAGE_DECLARATION_ERROR",
+                            $"The declaration '{line.Trim()}' on page '{page.Name}' could not be converted: {error ?? "unknown error"}.",
+                            page.Name, null, "error"));
+                    }
+                }
+
+                if (jsLines.Length > 0)
+                {
+                    pageDeclarations[pageKey] = jsLines.ToString();
+                    // Declarations with no page events still need a
+                    // handler wrapper to live in, or they would vanish.
+                    if (!tsByComponent.ContainsKey(pageKey))
+                    {
+                        tsByComponent[pageKey] = string.Empty;
+                    }
+                }
+            }
+        }
+
         // --- C#: AppConfig, app class, one file per page, one per component.
-        var csharp = csharpConverter.Convert(parsed.CSharpApp, StudioCodeTranslator.Translate);
+        var csharp = csharpConverter.Convert(parsed.CSharpApp, StudioCodeTranslator.Translate, StudioCodeTranslator.TranslatePageEvent);
         foreach (var file in csharp.Files)
         {
             files.Add(new BuiltFile(file.RelativePath, file.Content));
@@ -122,7 +201,7 @@ public sealed class StudioPublishBuilder
 
         // --- Runtime: the runnable web app (design.json + app.js + index.html).
         files.Add(new BuiltFile("design.json", design.GetRawText()));
-        files.Add(new BuiltFile("app.js", EmitRuntimeJs(tsByComponent)));
+        files.Add(new BuiltFile("app.js", EmitRuntimeJs(tsByComponent, pageDeclarations)));
         files.Add(new BuiltFile("index.html", EmitIndexHtml(appName, parsed.LandingPageName)));
 
         return new BuildResult(true, files, diagnostics);
@@ -151,9 +230,14 @@ public sealed class StudioPublishBuilder
     /// with the platform token (the app is launched from the App
     /// Switcher using the main login), runs OnLoad handlers, navigates
     /// on menu/button clicks, and shows "No data" for empty lists.
+    /// Page handlers (pageName|__page__) run around the page change:
+    /// the old page's OnUnload before leaving it, the new page's
+    /// OnLoad then OnActivate after it is shown, and the page's
+    /// OnClick when its background itself is clicked.
     /// </summary>
     private static string EmitRuntimeJs(
-        IReadOnlyDictionary<string, string> tsByComponent)
+        IReadOnlyDictionary<string, string> tsByComponent,
+        IReadOnlyDictionary<string, string> pageDeclarations)
     {
         var js = new StringBuilder();
         js.AppendLine("// Published app runtime — generated by App Studio (Module 3).");
@@ -178,9 +262,14 @@ public sealed class StudioPublishBuilder
         {
             var jsCode = StripTypeScript(ts);
             js.AppendLine($"HANDLERS[{JsonString(key)}] = (() => {{");
+            if (pageDeclarations.TryGetValue(key, out var declarations) && !string.IsNullOrWhiteSpace(declarations))
+            {
+                js.AppendLine("  // Page declarations — shared by every handler on this page.");
+                js.Append(declarations);
+            }
             js.Append(jsCode);
             js.AppendLine("  return {");
-            foreach (var eventName in new[] { "OnClick", "OnLoad", "OnChange", "OnSubmit", "OnFocus", "OnBlur" })
+            foreach (var eventName in new[] { "OnClick", "OnLoad", "OnChange", "OnSubmit", "OnFocus", "OnBlur", "OnActivate", "OnUnload" })
             {
                 var handlerName = HandlerNameFor(key, eventName);
                 if (handlerName is not null)
@@ -205,6 +294,8 @@ public sealed class StudioPublishBuilder
         js.AppendLine("async function showPage(name) {");
         js.AppendLine("  const page = design.pages.find(p => p.name === name);");
         js.AppendLine("  if (!page) return;");
+        js.AppendLine("  // Leaving the old page: run its OnUnload first, before anything changes.");
+        js.AppendLine("  if (currentPage && currentPage.name !== name) { const prev = HANDLERS[currentPage.name + '|__page__']; if (prev && prev.OnUnload) { try { await prev.OnUnload(); } catch (e) { console.warn('OnUnload failed for ' + currentPage.name, e); } } }");
         js.AppendLine("  currentPage = page;");
         js.AppendLine("  const root = document.getElementById('app'); root.innerHTML = '';");
         js.AppendLine("  const wrap = document.createElement('div'); wrap.className = 'page-' + slug(page.name);");
@@ -213,6 +304,12 @@ public sealed class StudioPublishBuilder
         js.AppendLine("  root.appendChild(wrap);");
         js.AppendLine("  for (const comp of page.components.filter(c => !c.parentId)) await renderComponent(wrap, page, comp);");
         js.AppendLine("  for (const comp of page.components) { const h = HANDLERS[page.name + '|' + comp.name]; if (h && h.OnLoad) { try { await h.OnLoad(); } catch (e) { console.warn('OnLoad failed for ' + comp.name, e); } } }");
+        js.AppendLine("  // Then the page's own handlers: OnLoad, then OnActivate once the page is shown.");
+        js.AppendLine("  const ph = HANDLERS[page.name + '|__page__'];");
+        js.AppendLine("  if (ph && ph.OnLoad) { try { await ph.OnLoad(); } catch (e) { console.warn('OnLoad failed for page ' + page.name, e); } }");
+        js.AppendLine("  if (ph && ph.OnActivate) { try { await ph.OnActivate(); } catch (e) { console.warn('OnActivate failed for page ' + page.name, e); } }");
+        js.AppendLine("  // Clicking the page background itself (not a component on it) runs the page's OnClick.");
+        js.AppendLine("  wrap.addEventListener('click', async (e) => { if (e.target !== wrap) return; const h = HANDLERS[page.name + '|__page__']; if (h && h.OnClick) { try { await h.OnClick(); } catch (err) { console.warn('OnClick failed for page ' + page.name, err); } } });");
         js.AppendLine("}");
         js.AppendLine("function pageSize(page) {");
         js.AppendLine("  if (page.layout === 'mobile') return { width: 390, height: 844 };");
@@ -261,9 +358,21 @@ public sealed class StudioPublishBuilder
     private static string? HandlerNameFor(string key, string eventName)
     {
         // The emitted handler name comes from the component name only,
-        // so it is rebuilt here from the key's name part.
+        // so it is rebuilt here from the key's name part. For a page
+        // handler the key is "page|__page__", and the name comes from
+        // the page name ("<Page>Page"), not from "__page__".
         var name = key.Contains('|') ? key[(key.IndexOf('|') + 1)..] : key;
-        var baseName = TypeScriptConverter.HandlerBaseName(name);
+        string baseName;
+        if (name == "__page__")
+        {
+            var pageName = key.Contains('|') ? key[..key.IndexOf('|')] : key;
+            baseName = TypeScriptConverter.HandlerBaseName(pageName + "Page");
+        }
+        else
+        {
+            baseName = TypeScriptConverter.HandlerBaseName(name);
+        }
+
         var suffix = eventName switch
         {
             "OnClick" => "Click",
@@ -272,6 +381,8 @@ public sealed class StudioPublishBuilder
             "OnSubmit" => "Submit",
             "OnFocus" => "Focus",
             "OnBlur" => "Blur",
+            "OnActivate" => "Activate",
+            "OnUnload" => "Unload",
             _ => null,
         };
         return suffix is null ? null : $"handle{baseName}{suffix}";

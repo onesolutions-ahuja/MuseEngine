@@ -8,10 +8,11 @@ interface Props {
   app: StudioApp
   activePageId: string
   onSelectPage: (pageId: string) => void
-  onAddPage: (name: string, layout: Layout) => void
+  onAddPage: (name: string, layout: Layout, width?: number, height?: number) => void
   onDeletePage: (pageId: string) => void
   onSetLanding: (pageId: string) => void
   onLayoutChange: (pageId: string, layout: Layout, width?: number, height?: number) => void
+  onOpenPageCode?: (pageId: string) => void
 }
 
 const LAYOUT_LABELS: Record<Layout, string> = {
@@ -25,6 +26,8 @@ export default function PagesPanel(props: Props) {
   const { app, activePageId } = props
   const [newName, setNewName] = useState('')
   const [newLayout, setNewLayout] = useState<Layout>('desktop')
+  const [newWidth, setNewWidth] = useState(1280)
+  const [newHeight, setNewHeight] = useState(800)
   const active = app.pages.find((p) => p.id === activePageId)
 
   return (
@@ -44,13 +47,24 @@ export default function PagesPanel(props: Props) {
                   Open
                 </button>
               )}
+              <button
+                className="btn btn-sm btn-ghost"
+                onClick={() => props.onOpenPageCode?.(page.id)}
+                title="This page's own code — Load, Activate, Unload — like a VB6 Form"
+              >
+                Page code
+              </button>
               {!page.isLandingPage && (
                 <button className="btn btn-sm btn-ghost" onClick={() => props.onSetLanding(page.id)}>
                   Set as landing
                 </button>
               )}
               {app.pages.length > 1 && (
-                <button className="btn btn-sm btn-ghost btn-danger" onClick={() => props.onDeletePage(page.id)}>
+                <button
+                  className="btn btn-sm btn-ghost btn-danger"
+                  onClick={() => props.onDeletePage(page.id)}
+                  title="Deletes the page, its components, and all their code — including the page code"
+                >
                   Delete
                 </button>
               )}
@@ -79,11 +93,28 @@ export default function PagesPanel(props: Props) {
           ))}
         </select>
       </label>
+      {newLayout === 'custom' && (
+        <div className="prop-grid">
+          <label>
+            Width (px)
+            <input type="number" value={newWidth} onChange={(e) => setNewWidth(Math.max(200, Number(e.target.value) || 200))} />
+          </label>
+          <label>
+            Height (px)
+            <input type="number" value={newHeight} onChange={(e) => setNewHeight(Math.max(200, Number(e.target.value) || 200))} />
+          </label>
+        </div>
+      )}
+      <p className="hint">
+        {newLayout === 'custom'
+          ? 'Custom size: the canvas will be exactly this size, scaled to fit your screen.'
+          : 'The canvas will be this layout size, scaled to fit your screen.'}
+      </p>
       <button
         className="btn btn-primary btn-block"
         disabled={newName.trim() === ''}
         onClick={() => {
-          props.onAddPage(newName.trim(), newLayout)
+          props.onAddPage(newName.trim(), newLayout, newLayout === 'custom' ? newWidth : undefined, newLayout === 'custom' ? newHeight : undefined)
           setNewName('')
         }}
       >
@@ -131,7 +162,8 @@ export default function PagesPanel(props: Props) {
             </div>
           )}
           <p className="hint">
-            If a layout is designed, the canvas loads that size. Otherwise the page fits the screen.
+            Custom size: the canvas is exactly {active.width} × {active.height} px, scaled to fit your screen.
+            Change the numbers above and the canvas changes with them.
           </p>
         </>
       )}

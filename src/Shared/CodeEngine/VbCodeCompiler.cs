@@ -120,13 +120,21 @@ public sealed class VbCodeCompiler
     /// with the given name (for example OnClick), so the C# converter can
     /// place it inside the component class it generates. The code must hold
     /// at most one Sub/Function; a bare snippet is wrapped in the method.
+    /// `knownVariables` is the page's (General)/(Declarations) section
+    /// (name -> VB6 type): a page handler may use those variables
+    /// without declaring them again.
     /// </summary>
     public CompilationResult CompileEventHandler(string vbCode, string methodName)
+        => CompileEventHandler(vbCode, methodName, null);
+
+    public CompilationResult CompileEventHandler(
+        string vbCode, string methodName,
+        IReadOnlyDictionary<string, string>? knownVariables)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(vbCode);
         ArgumentException.ThrowIfNullOrWhiteSpace(methodName);
 
-        var program = Parse(vbCode, out var diagnostics);
+        var program = Parse(vbCode, out var diagnostics, knownVariables);
         if (program is null)
         {
             return new CompilationResult(false, diagnostics, null);
@@ -149,7 +157,9 @@ public sealed class VbCodeCompiler
         return new CompilationResult(true, [], csharp);
     }
 
-    private static VbProgram? Parse(string vbCode, out IReadOnlyList<CodeDiagnostic> diagnostics)
+    private static VbProgram? Parse(
+        string vbCode, out IReadOnlyList<CodeDiagnostic> diagnostics,
+        IReadOnlyDictionary<string, string>? knownVariables = null)
     {
         var lexer = new VbLexer(vbCode);
         var tokens = lexer.Tokenize();
@@ -168,7 +178,7 @@ public sealed class VbCodeCompiler
         }
 
         var checker = new VbTypeChecker();
-        checker.Check(program);
+        checker.Check(program, knownVariables);
         all.AddRange(checker.Diagnostics);
 
         if (all.Count > 0)

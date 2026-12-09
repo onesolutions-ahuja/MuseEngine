@@ -92,6 +92,12 @@ export const setStudioLandingPage = (appId: string, pageId: string) =>
     body: JSON.stringify({ pageId }),
   })
 
+export const setStudioTokenLifetime = (appId: string, hours: number) =>
+  api<StudioAppInfo>(`/api/studio/apps/${appId}/token-lifetime`, {
+    method: 'PUT',
+    body: JSON.stringify({ hours }),
+  })
+
 /** Publish one saved version. Throws PublishBlockedError (409) when the design has problems. */
 export async function publishStudioApp(appId: string, versionNo: number): Promise<StudioPublishJob> {
   const token = getToken()
@@ -141,6 +147,16 @@ export function normalizeApp(design: unknown): StudioApp {
     page.isLandingPage = p.isLandingPage === true
     page.width = typeof p.width === 'number' ? p.width : page.width
     page.height = typeof p.height === 'number' ? p.height : page.height
+    // Page code (VB6 Form code, contract 1.1.0): keep only the four
+    // page events, and declarations as plain text. Old designs have
+    // neither — they load with empty page code.
+    const pageEventsRaw = p.events && typeof p.events === 'object' ? (p.events as Record<string, unknown>) : {}
+    const pageEvents: Record<string, string> = {}
+    for (const ev of ['OnLoad', 'OnActivate', 'OnUnload', 'OnClick']) {
+      if (typeof pageEventsRaw[ev] === 'string' && pageEventsRaw[ev].trim() !== '') pageEvents[ev] = pageEventsRaw[ev] as string
+    }
+    page.events = pageEvents
+    page.declarations = typeof p.declarations === 'string' ? p.declarations : ''
     const compsRaw = Array.isArray(p.components) ? p.components : []
     page.components = compsRaw.map((cRaw) => {
       const c = (cRaw ?? {}) as Record<string, unknown>

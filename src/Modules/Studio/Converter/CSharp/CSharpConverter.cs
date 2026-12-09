@@ -25,11 +25,21 @@ public sealed class CSharpConverter
     /// </summary>
     public delegate (string? CSharp, string? Error) TranslateEventCode(string vbCode, string methodName);
 
+    /// <summary>
+    /// Translates one page event's code, knowing the page's
+    /// (General)/(Declarations) variables. Same shape as
+    /// <see cref="TranslateEventCode"/>, plus the declarations text.
+    /// </summary>
+    public delegate (string? CSharp, string? Error) TranslatePageEventCode(string declarations, string vbCode, string methodName);
+
     private readonly List<CSharpDiagnostic> _diagnostics = new();
     private readonly HashSet<string> _usedPageClasses = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _usedComponentClasses = new(StringComparer.OrdinalIgnoreCase);
 
-    public CSharpConversionResult Convert(StudioAppDesign app, TranslateEventCode translateEventCode)
+    public CSharpConversionResult Convert(
+        StudioAppDesign app,
+        TranslateEventCode translateEventCode,
+        TranslatePageEventCode? translatePageEventCode = null)
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(translateEventCode);
@@ -56,7 +66,7 @@ public sealed class CSharpConverter
         foreach (var page in app.Pages)
         {
             var pageClass = pageClasses[page.Id];
-            files.Add(new GeneratedFile($"Pages/{pageClass}.cs", EmitPageClass(app, page, pageClass, translateEventCode)));
+            files.Add(new GeneratedFile($"Pages/{pageClass}.cs", EmitPageClass(app, page, pageClass, translateEventCode, translatePageEventCode)));
         }
 
         files.AddRange(_pendingComponentFiles);
@@ -180,7 +190,8 @@ public sealed class CSharpConverter
         StudioAppDesign app,
         StudioPageDesign page,
         string pageClass,
-        TranslateEventCode translateEventCode)
+        TranslateEventCode translateEventCode,
+        TranslatePageEventCode? translatePageEventCode = null)
     {
         var output = new StringBuilder();
         output.AppendLine("// ---------------------------------------------------------------------------");
@@ -243,6 +254,94 @@ public sealed class CSharpConverter
             }
 
             output.AppendLine("    }");
+        }
+
+        // Page declarations — the (General)/(Declarations) section:
+        // module-level Dim/Const lines, one private field each. A line
+        // that cannot be converted is never dropped silently: it is
+        // written as a comment and reported, so Publish blocks.
+        if (!string.IsNullOrWhiteSpace(page.Declarations))
+        {
+            output.AppendLine();
+            output.AppendLine("    // Page declarations — shared by this page's handlers.");
+            foreach (var rawLine in page.Declarations.Split('\n'))
+            {
+                var line = rawLine.TrimEnd('\r');
+                if (VbDeclarationTranslator.IsBlankOrComment(line))
+                {
+                    continue;
+                }
+
+                if (VbDeclarationTranslator.TryTranslateToCSharp(line, out var field, out var error))
+                {
+                    output.AppendLine($"    {field}");
+                }
+                else
+                {
+                    output.AppendLine($"    // Could not convert this declaration: {line.Trim()}");
+                    _diagnostics.Add(new CSharpDiagnostic(
+                        "CODE_ERROR",
+                        $"The declaration '{line.Trim()}' on page '{page.Name}' could not be converted: {error ?? "unknown error"}.",
+                        page.Name, null, "error"));
+                }
+            }
+        }
+
+        // Page events: one C# method per event, translated from the
+        // VB6-style code, the same way component events are translated.
+        var pageMethods = new List<string>();
+        var pageNeedsShowMessage = false;
+        foreach (var eventKind in new[] { StudioPageEventKind.OnLoad, StudioPageEventKind.OnActivate, StudioPageEventKind.OnUnload, StudioPageEventKind.OnClick })
+        {
+            if (page.Events is null || !page.Events.TryGetValue(eventKind, out var vbCode) || string.IsNullOrWhiteSpace(vbCode))
+            {
+                continue;
+            }
+
+            var methodName = eventKind.ToString();
+            // Page events know the page's declarations: a handler may
+            // use a Dim from (General) without declaring it again.
+            // When no page-event translator was wired in (old callers),
+            // fall back to the plain translator.
+            var (csharp, error) = translatePageEventCode is not null
+                ? translatePageEventCode(page.Declarations ?? string.Empty, vbCode, methodName)
+                : translateEventCode(vbCode, methodName);
+            if (csharp is null)
+            {
+                _diagnostics.Add(new CSharpDiagnostic(
+                    "CODE_ERROR",
+                    $"The {methodName} code on page '{page.Name}' could not be compiled: {error ?? "unknown error"}.",
+                    page.Name, null, "error"));
+                continue;
+            }
+
+            if (csharp.Contains("ShowMessage(", StringComparison.Ordinal))
+            {
+                pageNeedsShowMessage = true;
+            }
+
+            pageMethods.Add(csharp);
+        }
+
+        if (pageMethods.Count > 0)
+        {
+            output.AppendLine();
+            foreach (var method in pageMethods)
+            {
+                output.Append(Indent(method, 1));
+                output.AppendLine();
+            }
+        }
+
+        // Same as component classes: a page event that uses MsgBox
+        // needs the ShowMessage stub, or the generated C# will not
+        // compile.
+        if (pageNeedsShowMessage)
+        {
+            output.AppendLine("    /// <summary>Shows a message in the browser. App Runner provides this.</summary>");
+            output.AppendLine("    private static void ShowMessage(string message) =>");
+            output.AppendLine("        throw new NotImplementedException(\"ShowMessage is provided by App Runner.\");");
+            output.AppendLine();
         }
 
         output.AppendLine("}");

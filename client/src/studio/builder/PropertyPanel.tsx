@@ -16,6 +16,71 @@ interface Props {
   onDelete: () => void
 }
 
+const NAMED_COLOURS: Record<string, string> = {
+  blue: '#007aff', red: '#ff3b30', green: '#34c759', black: '#111111',
+  white: '#ffffff', grey: '#8e8e93', gray: '#8e8e93', yellow: '#ffcc00',
+  orange: '#ff9500', purple: '#af52de',
+}
+
+const COLOUR_PRESETS = ['#ffffff', '#111111', '#007aff', '#34c759', '#ff3b30', '#ffcc00', '#ff9500', '#f5f5f7']
+
+/** A hex colour the native picker can show, or '' when the value is not a hex colour. */
+function toHex(value: string): string {
+  const v = value.trim().toLowerCase()
+  if (/^#[0-9a-f]{6}$/.test(v)) return v
+  if (/^#[0-9a-f]{3}$/.test(v)) return `#${v[1]}${v[1]}${v[2]}${v[2]}${v[3]}${v[3]}`
+  return NAMED_COLOURS[v] ?? ''
+}
+
+/** Colour field: native picker + typeable value + presets + Transparent. No more typing "transparent". */
+function ColourField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const isTransparent = value.trim().toLowerCase() === 'transparent' || value.trim() === ''
+  const hex = toHex(value)
+  return (
+    <label>
+      {label}
+      <span className="colour-field">
+        <input
+          type="color"
+          value={hex || '#ffffff'}
+          aria-label={`${label} colour picker`}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <input
+          type="text"
+          value={value}
+          placeholder="transparent"
+          onChange={(e) => onChange(e.target.value)}
+          aria-label={`${label} colour value`}
+        />
+      </span>
+      <span className="colour-swatches">
+        <button
+          type="button"
+          className="colour-transparent"
+          aria-pressed={isTransparent}
+          title="Transparent — no colour"
+          onClick={() => onChange('transparent')}
+        >
+          Transparent
+        </button>
+        {COLOUR_PRESETS.map((c) => (
+          <button
+            key={c}
+            type="button"
+            className="colour-swatch"
+            style={{ backgroundColor: c }}
+            aria-pressed={!isTransparent && hex === c}
+            title={c}
+            aria-label={`Use ${c}`}
+            onClick={() => onChange(c)}
+          />
+        ))}
+      </span>
+    </label>
+  )
+}
+
 export default function PropertyPanel({ comp, page, pages, onChange, onStyleChange, onDelete }: Props) {
   if (!comp) {
     return (
@@ -86,24 +151,9 @@ export default function PropertyPanel({ comp, page, pages, onChange, onStyleChan
 
       <h3>Style</h3>
       <div className="prop-grid">
-        <label>
-          Background
-          <input
-            value={comp.style.backgroundColor}
-            onChange={(e) => onStyleChange({ backgroundColor: e.target.value })}
-          />
-        </label>
-        <label>
-          Text colour
-          <input value={comp.style.color} onChange={(e) => onStyleChange({ color: e.target.value })} />
-        </label>
-        <label>
-          Border colour
-          <input
-            value={comp.style.borderColor}
-            onChange={(e) => onStyleChange({ borderColor: e.target.value })}
-          />
-        </label>
+        <ColourField label="Background" value={comp.style.backgroundColor} onChange={(v) => onStyleChange({ backgroundColor: v })} />
+        <ColourField label="Text colour" value={comp.style.color} onChange={(v) => onStyleChange({ color: v })} />
+        <ColourField label="Border colour" value={comp.style.borderColor} onChange={(v) => onStyleChange({ borderColor: v })} />
         <label>
           Border width
           <input
@@ -159,7 +209,12 @@ export default function PropertyPanel({ comp, page, pages, onChange, onStyleChan
         </label>
         <label>
           Shadow
-          <input value={comp.style.shadow} onChange={(e) => onStyleChange({ shadow: e.target.value })} />
+          <select value={comp.style.shadow} onChange={(e) => onStyleChange({ shadow: e.target.value })}>
+            <option value="none">None</option>
+            <option value="0 1px 3px rgba(0,0,0,0.12)">Small</option>
+            <option value="0 4px 12px rgba(0,0,0,0.15)">Medium</option>
+            <option value="0 8px 24px rgba(0,0,0,0.18)">Large</option>
+          </select>
         </label>
       </div>
 
@@ -260,6 +315,7 @@ export default function PropertyPanel({ comp, page, pages, onChange, onStyleChan
       <button className="btn btn-danger btn-block" onClick={onDelete}>
         Delete component
       </button>
+      <p className="hint">Deleting this component also deletes its code — the code lives on the component, so there is nothing left behind.</p>
     </aside>
   )
 }

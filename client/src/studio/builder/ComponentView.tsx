@@ -2,10 +2,25 @@
 // Handles pointer drag to move, the corner handle to resize, click to
 // select, and — in preview mode — menu-item clicks that navigate
 // between pages. Nested components render inside their parent.
+//
+// DESIGN = PREVIEW: this file must render a component with exactly the
+// same box and visual style as Preview does. Both use
+// componentBoxStyle + componentVisualStyle from ../components/style,
+// and the same leaf components (StudioButton/Text/Input/List/Table/
+// Image/MenuBar). The old code had its own .cv-button CSS that forced
+// every button blue in Design, while Preview used the component's own
+// (transparent) style — so Design showed a big blue button and Preview
+// showed plain black text. That is fixed here: if Design and Preview
+// ever disagree again, it is a bug in this file or in style.ts.
 import { useRef } from 'react'
 import type { RefObject } from 'react'
 import type { StudioComponent, StudioPage } from '../design-model'
-import { NO_DATA_TEXT } from '../design-model'
+import { componentBoxStyle, componentVisualStyle } from '../components/style'
+import { StudioButton } from '../components/Button'
+import { StudioInput, StudioText } from '../components/TextInput'
+import { StudioList, StudioTable } from '../components/ListTable'
+import { StudioImage } from '../components/ImageBlock'
+import { StudioMenuBar } from '../components/MenuBar'
 import { paletteItem } from './palette'
 
 interface Props {
@@ -43,11 +58,13 @@ export default function ComponentView(props: Props) {
   } | null>(null)
 
   const children = components.filter((c) => c.parentId === comp.id)
+  const lastClickRef = useRef<{ id: string; time: number } | null>(null)
 
   function startDrag(e: React.PointerEvent, mode: 'move' | 'resize') {
     if (preview) return
     e.stopPropagation()
-    e.preventDefault()
+    // Do NOT preventDefault here: it swallows the browser's dblclick,
+    // so double-clicking a component never opened its code editor.
     props.onSelect(comp.id)
     dragRef.current = {
       mode,
@@ -101,71 +118,71 @@ export default function ComponentView(props: Props) {
       return
     }
     props.onSelect(comp.id)
+    // Fallback double-click detection: the drag handler used to swallow
+    // the browser dblclick, so a second click within 350ms opens code too.
+    const now = Date.now()
+    const last = lastClickRef.current
+    if (last && last.id === comp.id && now - last.time < 350) {
+      lastClickRef.current = null
+      props.onDoubleClick(comp.id)
+    } else {
+      lastClickRef.current = { id: comp.id, time: now }
+    }
   }
 
-  const s = comp.style
+  const broken = props.brokenIds?.has(comp.id) ?? false
+  // Same box + visual style as Preview (StudioRenderer). Nothing here
+  // invents a colour, a background or a size of its own.
   const baseStyle: React.CSSProperties = {
-    position: 'absolute',
-    left: comp.x,
-    top: comp.y,
-    width: comp.width,
-    height: comp.height,
-    backgroundColor: s.backgroundColor,
-    borderColor: s.borderColor,
-    borderWidth: s.borderWidth,
-    borderStyle: s.borderWidth > 0 ? 'solid' : 'none',
-    borderRadius: s.borderRadius,
-    boxShadow: s.shadow,
-    color: s.color,
-    fontSize: s.fontSize,
-    fontWeight: s.fontWeight,
-    padding: s.padding,
-    textAlign: s.textAlign,
+    ...componentBoxStyle(comp),
+    ...componentVisualStyle(comp, broken),
     overflow: 'hidden',
   }
 
   const label = String(comp.props.label ?? comp.props.text ?? comp.name)
   const info = paletteItem(comp.type)
+  const leafProps = { component: comp, hasError: broken }
 
+  // Leaf content: the same components Preview uses, so the text, the
+  // "No data" list and the image placeholder look identical.
+  // Buttons / menu items are spans here (not <button>) so a click
+  // selects the component in Design instead of activating it.
   let inner: React.ReactNode
   switch (comp.type) {
     case 'button':
-      inner = <span className="cv-label">{comp.bindings.text ? comp.bindings.text : label}</span>
+      inner = <StudioButton {...leafProps} />
       break
     case 'text':
-      inner = <span className="cv-label">{comp.bindings.text ? comp.bindings.text : label}</span>
+      inner = <StudioText {...leafProps} />
       break
     case 'input':
-      inner = <span className="cv-placeholder">{String(comp.props.placeholder ?? '')}</span>
+      inner = <StudioInput {...leafProps} />
       break
     case 'list':
-      inner = <span className="cv-placeholder">{NO_DATA_TEXT}</span>
+      inner = <StudioList {...leafProps} />
       break
     case 'table':
+      inner = <StudioTable {...leafProps} />
+      break
+    case 'image':
+      inner = <StudioImage {...leafProps} />
+      break
+    case 'menubar':
       inner = (
-        <span className="cv-table">
-          <span className="cv-table-head">Table</span>
-          <span className="cv-placeholder">{NO_DATA_TEXT}</span>
-        </span>
+        <StudioMenuBar component={comp} hasError={broken}>
+          {children.length === 0 ? <span className="cv-placeholder">Menu bar — drop menu items here</span> : null}
+        </StudioMenuBar>
       )
       break
-    case 'image': {
-      const src = comp.bindings.src ?? String(comp.props.src ?? '')
-      inner = <span className="cv-placeholder">{src ? `Image: ${src}` : 'Image'}</span>
-      break
-    }
-    case 'menubar':
-      inner = <span className="cv-menubar">{children.length === 0 ? 'Menu bar — drop menu items here' : null}</span>
-      break
     case 'menuitem':
-      inner = <span className="cv-label">{label}</span>
+      inner = <span className="cv-label">{comp.bindings.text ? comp.bindings.text : label}</span>
       break
     case 'container':
+    default:
       inner = <span className="cv-tag">{children.length === 0 ? 'Container — drop components here' : ''}</span>
       break
   }
 
-  const broken = props.brokenIds?.has(comp.id) ?? false
   const className = [
     'cv',
     `cv-${comp.type}`,

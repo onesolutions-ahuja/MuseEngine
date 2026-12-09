@@ -188,6 +188,70 @@ public sealed class StudioBackendTests
         Assert.Contains(diagnostics, d => d.Code == "page-custom-no-size");
     }
 
+    private const string PageCodeDesign = """
+        {
+            "id": "app-1", "name": "Till", "slug": "till",
+            "landingPageId": "home", "tokenLifetimeHours": null,
+            "pages": [
+                {
+                    "id": "home", "name": "Home", "isLandingPage": true,
+                    "layout": "desktop", "width": 1280, "height": 800,
+                    "events": { "OnLoad": "MsgBox \"Welcome\"" },
+                    "declarations": "Dim Total As Integer\nConst Max = 10",
+                    "components": []
+                },
+                {
+                    "id": "checkout", "name": "Checkout", "isLandingPage": false,
+                    "layout": "desktop", "width": 1280, "height": 800,
+                    "components": []
+                }
+            ]
+        }
+        """;
+
+    [Fact]
+    public void ValidateDesign_PageCode_CleanDesign_HasNoDiagnostics()
+    {
+        var diagnostics = Validator.ValidateDesign(Design(PageCodeDesign));
+
+        Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public void ValidateDesign_PageEvent_ForbiddenWord_IsError()
+    {
+        var changed = Design(PageCodeDesign).GetRawText()
+            .Replace("MsgBox \\\"Welcome\\\"", "Shell(\\\"notepad\\\")");
+
+        var diagnostics = Validator.ValidateDesign(Design(changed));
+
+        Assert.Contains(diagnostics, d => d.Code == "code-forbidden-word" && d.Kind == "error"
+            && d.PageId == "home" && d.ComponentId == null);
+    }
+
+    [Fact]
+    public void ValidateDesign_PageDeclarations_BadType_IsError()
+    {
+        var changed = Design(PageCodeDesign).GetRawText()
+            .Replace("Dim Total As Integer", "Dim Total As Constan");
+
+        var diagnostics = Validator.ValidateDesign(Design(changed));
+
+        Assert.Contains(diagnostics, d => d.Code == "page-declarations-error" && d.Kind == "error"
+            && d.PageId == "home" && d.ComponentId == null);
+    }
+
+    [Fact]
+    public void ValidateDesign_PageDeclarations_MissingValue_IsError()
+    {
+        var changed = Design(PageCodeDesign).GetRawText()
+            .Replace("Const Max = 10", "Const Max");
+
+        var diagnostics = Validator.ValidateDesign(Design(changed));
+
+        Assert.Contains(diagnostics, d => d.Code == "page-declarations-error" && d.Kind == "error");
+    }
+
     [Fact]
     public void ValidateDesign_NotAnObject_Throws()
     {

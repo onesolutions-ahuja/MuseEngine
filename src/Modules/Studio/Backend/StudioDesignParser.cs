@@ -70,6 +70,22 @@ public static class StudioDesignParser
             var width = IntOr(pageElement, "width", 1280);
             var height = IntOr(pageElement, "height", 800);
 
+            // Page code, VB6 form style: the page's own events
+            // (OnLoad, OnActivate, OnUnload, OnClick) and its
+            // (General)/(Declarations) section — module-level Dim/Const
+            // lines, shared by the page's handlers. Anything else in
+            // the events map is not a page event and is not carried.
+            var pageEvents = new Dictionary<CSharpConverterTypes.StudioPageEventKind, string>();
+            foreach (var (eventName, code) in ReadStringMap(pageElement, "events"))
+            {
+                if (Enum.TryParse<CSharpConverterTypes.StudioPageEventKind>(eventName, ignoreCase: true, out var kind))
+                {
+                    pageEvents[kind] = code;
+                }
+            }
+
+            var declarations = OptionalString(pageElement, "declarations");
+
             var cssComponents = new List<CssConverterTypes.StudioComponent>();
             var csharpComponents = new List<CSharpConverterTypes.StudioComponentDesign>();
             foreach (var componentElement in EnumerateArray(pageElement, "components"))
@@ -124,7 +140,7 @@ public static class StudioDesignParser
             }
 
             cssPages.Add(new CssConverterTypes.StudioPage(pageId, pageName, isLanding, cssLayout, width, height, cssComponents));
-            csharpPages.Add(new CSharpConverterTypes.StudioPageDesign(pageId, pageName, isLanding, csharpLayout, width, height, csharpComponents));
+            csharpPages.Add(new CSharpConverterTypes.StudioPageDesign(pageId, pageName, isLanding, csharpLayout, width, height, csharpComponents, pageEvents, declarations));
         }
 
         if (cssPages.Count == 0)

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Platform.CodeEngine;
 using Platform.DataResolver;
 
 namespace Platform.Modules.Studio;
@@ -147,6 +148,64 @@ public sealed class StudioDesignValidator
             landingPages.Add(pageId);
         }
 
+        // Page code, VB6 form style: the page's own events, and its
+        // (General)/(Declarations) section. Validated even when the
+        // page has no components at all.
+        if (page.TryGetProperty("events", out var pageEvents) && pageEvents.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var evt in pageEvents.EnumerateObject())
+            {
+                ValidateEventCode(pageId, null, $"Page '{pageName}'", evt, diagnostics);
+            }
+        }
+
+        if (page.TryGetProperty("declarations", out var declarations)
+            && declarations.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(declarations.GetString()))
+        {
+            var result = new VbCodeCompiler().Compile(declarations.GetString()!);
+            if (!result.Success)
+            {
+                foreach (var problem in result.Diagnostics)
+                {
+                    diagnostics.Add(new DesignDiagnostic(pageId, null, "page-declarations-error",
+                        $"Page '{pageName}' has a problem in its declarations (line {problem.Line}): {problem.Message}", "error"));
+                }
+            }
+        }
+
+        // Page events are compiled the way Publish compiles them: with
+        // the page's declarations known, so a page OnLoad using a
+        // declared variable is fine, and a truly undeclared variable
+        // is an error here — not a surprise at Publish time.
+        if (page.TryGetProperty("events", out var pageEventsForCompile)
+            && pageEventsForCompile.ValueKind == JsonValueKind.Object)
+        {
+            var declarationsText = page.TryGetProperty("declarations", out var decl)
+                && decl.ValueKind == JsonValueKind.String ? decl.GetString() : null;
+            var knownVariables = Platform.Modules.Studio.Converter.CSharp.VbDeclarationTranslator.TryParseVariables(
+                declarationsText, out var variables, out _)
+                ? variables : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var evt in pageEventsForCompile.EnumerateObject())
+            {
+                if (evt.Value.ValueKind != JsonValueKind.String
+                    || string.IsNullOrWhiteSpace(evt.Value.GetString()))
+                {
+                    continue;
+                }
+
+                var result = new VbCodeCompiler().CompileEventHandler(evt.Value.GetString()!, evt.Name, knownVariables);
+                if (!result.Success)
+                {
+                    foreach (var problem in result.Diagnostics)
+                    {
+                        diagnostics.Add(new DesignDiagnostic(pageId, null, "page-code-error",
+                            $"Page '{pageName}' has a problem in its {evt.Name} code (line {problem.Line}): {problem.Message}", "error"));
+                    }
+                }
+            }
+        }
+
         if (!page.TryGetProperty("components", out var components) || components.ValueKind != JsonValueKind.Array)
         {
             return;
@@ -236,7 +295,7 @@ public sealed class StudioDesignValidator
         {
             foreach (var evt in events.EnumerateObject())
             {
-                ValidateEventCode(pageId, componentId, name, evt, diagnostics);
+                ValidateEventCode(pageId, componentId, $"Component '{name}'", evt, diagnostics);
             }
         }
     }
@@ -331,7 +390,7 @@ public sealed class StudioDesignValidator
     }
 
     private static void ValidateEventCode(
-        string? pageId, string? componentId, string name,
+        string? pageId, string? componentId, string subject,
         JsonProperty evt, List<DesignDiagnostic> diagnostics)
     {
         if (evt.Value.ValueKind != JsonValueKind.String)
@@ -346,7 +405,7 @@ public sealed class StudioDesignValidator
             if (words.Any(w => string.Equals(w, forbidden, StringComparison.OrdinalIgnoreCase)))
             {
                 diagnostics.Add(new DesignDiagnostic(pageId, componentId, "code-forbidden-word",
-                    $"Component '{name}' uses '{forbidden}' in its {evt.Name} code. That is not allowed in app code.", "error"));
+                    $"{subject} uses '{forbidden}' in its {evt.Name} code. That is not allowed in app code.", "error"));
                 return;
             }
         }

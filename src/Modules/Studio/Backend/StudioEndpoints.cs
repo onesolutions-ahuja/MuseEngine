@@ -256,16 +256,24 @@ public static class StudioEndpoints
                 _ = tenant;
                 var componentId = RequiredString(body, "componentId");
                 var eventName = RequiredString(body, "event");
-                if (eventName is not ("OnClick" or "OnLoad" or "OnChange" or "OnSubmit" or "OnFocus" or "OnBlur"))
+                if (eventName is not ("OnClick" or "OnLoad" or "OnChange" or "OnSubmit" or "OnFocus" or "OnBlur" or "OnActivate" or "OnUnload"))
                 {
-                    throw new InvalidOperationException("The request body must have an 'event' that is one of OnClick, OnLoad, OnChange, OnSubmit, OnFocus, OnBlur.");
+                    throw new InvalidOperationException("The request body must have an 'event' that is one of OnClick, OnLoad, OnChange, OnSubmit, OnFocus, OnBlur, OnActivate or OnUnload.");
                 }
                 var code = OptionalString(body, "code");
                 if (string.IsNullOrWhiteSpace(code))
                 {
                     return Results.Ok(new { diagnostics = Array.Empty<object>() });
                 }
-                var result = new VbCodeCompiler().CompileEventHandler(code, eventName);
+                // Page events may use the page's (General)/(Declarations)
+                // variables: the editor sends them, and the compiler
+                // knows them, so a page OnLoad using a declared variable
+                // is not flagged as undeclared here.
+                var declarations = OptionalString(body, "declarations");
+                var knownVariables = Platform.Modules.Studio.Converter.CSharp.VbDeclarationTranslator.TryParseVariables(
+                    declarations, out var variables, out _)
+                    ? variables : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var result = new VbCodeCompiler().CompileEventHandler(code, eventName, knownVariables);
                 var diagnostics = result.Diagnostics.Select(d => new DesignDiagnostic(
                     PageId: null,
                     ComponentId: componentId,

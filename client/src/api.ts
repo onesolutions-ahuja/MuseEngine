@@ -266,10 +266,10 @@ export const SYSTEM_PERMISSIONS = [
 // App Studio (Module 3): compile one event's VB6-style code on the
 // server and get back the same DesignDiagnostic list Publish uses.
 // The editor calls this debounced; it never blocks Save.
-export const compileStudioCode = (appId: string, componentId: string, event: string, code: string) =>
+export const compileStudioCode = (appId: string, componentId: string, event: string, code: string, declarations?: string) =>
   api<{ diagnostics: DesignDiagnostic[] }>('/api/studio/compile', {
     method: 'POST',
-    body: JSON.stringify({ appId, componentId, event, code }),
+    body: JSON.stringify({ appId, componentId, event, code, ...(declarations ? { declarations } : {}) }),
   })
 
 // App Studio (Module 3): resolve one @ path, e.g. @sale.item.categoryname.

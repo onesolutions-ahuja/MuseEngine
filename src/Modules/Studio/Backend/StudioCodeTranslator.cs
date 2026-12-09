@@ -20,4 +20,22 @@ public static class StudioCodeTranslator
         return (result.GeneratedCSharp,
             result.Success ? null : result.Diagnostics.FirstOrDefault()?.Message);
     };
+
+    /// <summary>
+    /// A page event's translator: the page's (General)/(Declarations)
+    /// variables are known to the compiler, so a page OnLoad that uses
+    /// a declared variable compiles — the same way the published app
+    /// runs it, where the declarations are shared by the page's handlers.
+    /// </summary>
+    public static CSharpConverter.TranslatePageEventCode TranslatePageEvent { get; } = (declarations, vbCode, methodName) =>
+    {
+        if (!VbDeclarationTranslator.TryParseVariables(declarations, out var variables, out var error))
+        {
+            return (null, error);
+        }
+
+        var result = new VbCodeCompiler().CompileEventHandler(vbCode, methodName, variables);
+        return (result.GeneratedCSharp,
+            result.Success ? null : result.Diagnostics.FirstOrDefault()?.Message);
+    };
 }

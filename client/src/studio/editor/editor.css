@@ -45,6 +45,29 @@
   white-space: nowrap;
 }
 
+/* VB6 top bars: Object dropdown (left) + Event dropdown (right). */
+.ce-topbars {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid #e5e5ea;
+  background: #f5f5f7;
+}
+.ce-topbar { font-size: 12px; font-weight: 600; color: #6e6e73; }
+.ce-topbar select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 400;
+  color: #1d1d1f;
+  background: #fff;
+  border: 1px solid #e5e5ea;
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
 .ce-main { display: flex; flex: 1; min-height: 0; }
 
 .ce-events {
@@ -99,6 +122,7 @@
   color: #86868b;
   margin: 12px 4px 0;
 }
+.ce-code-area .ce-events-note { padding: 0 14px 10px; margin: 8px 0 0; }
 
 .ce-code-area {
   flex: 1;
@@ -171,6 +195,47 @@
 }
 .ce-textarea::selection { background: rgba(0, 122, 255, 0.25); color: transparent; }
 .ce-textarea::placeholder { color: #aeaeb2; }
+
+/* --- VB6 syntax colours (the <pre> highlight layer) --- */
+.ce-tok-keyword { color: #0000ff; }
+.ce-tok-type { color: #008080; }
+.ce-tok-string { color: #a31515; }
+.ce-tok-comment { color: #008000; font-style: italic; }
+.ce-tok-number { color: #098658; }
+.ce-tok-binding { color: #800080; }
+.ce-tok-plain { color: inherit; }
+
+/* --- IntelliSense popup, like VB6: near the caret while typing --- */
+.ce-suggest {
+  position: absolute;
+  z-index: 5;
+  min-width: 220px;
+  max-width: 360px;
+  max-height: 220px;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid #d2d2d7;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  padding: 4px;
+}
+.ce-suggest-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+.ce-suggest-item-active { background: #007aff; }
+.ce-suggest-item-active .ce-suggest-label,
+.ce-suggest-item-active .ce-suggest-detail { color: #ffffff; }
+.ce-suggest-label { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12px; font-weight: 600; color: #1d1d1f; }
+.ce-suggest-detail { font-size: 11px; color: #86868b; }
 
 /* --- problems list --- */
 .ce-problems {

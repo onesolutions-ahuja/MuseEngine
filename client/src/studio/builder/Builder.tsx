@@ -15,12 +15,13 @@ import type {
   ComponentType,
   DesignDiagnostic,
   Layout,
+  PageEvents,
   StudioApp,
   StudioComponent,
 } from '../design-model'
 import { createEmptyApp, createEmptyComponent, createEmptyPage, pageSize } from '../design-model'
 import { compileStudioCode } from '../../api'
-import { CodeEditorPanel } from '../editor/CodeEditorPanel'
+import { CodeEditorPanel, type CodeTarget } from '../editor/CodeEditorPanel'
 import Canvas from './Canvas'
 import PagesPanel from './PagesPanel'
 import PropertyPanel from './PropertyPanel'
@@ -63,7 +64,10 @@ export default function Builder(props: Props) {
   const [activePageId, setActivePageId] = useState<string>(app.pages[0].id)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [preview, setPreview] = useState(false)
-  const [codeComponentId, setCodeComponentId] = useState<string | null>(null)
+  // VB6 code window target: a component, the page, or (General).
+  // The window is about one page at a time (VB6: one form at a time).
+  const [codeTarget, setCodeTarget] = useState<CodeTarget | null>(null)
+  const [codePageId, setCodePageId] = useState<string | null>(null)
   const [codeDiagnostics, setCodeDiagnostics] = useState<DesignDiagnostic[]>([])
   const codeDiagnosticsRef = useRef<DesignDiagnostic[]>([])
 
@@ -72,7 +76,8 @@ export default function Builder(props: Props) {
     const landing = app.pages.find((p) => p.isLandingPage) ?? app.pages[0]
     setActivePageId(landing.id)
     setSelectedId(null)
-    setCodeComponentId(null)
+    setCodeTarget(null)
+    setCodePageId(null)
     setPreview(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app.id])
@@ -85,34 +90,58 @@ export default function Builder(props: Props) {
     () => page.components.find((c) => c.id === selectedId) ?? null,
     [page, selectedId],
   )
+  const codePage = useMemo(
+    () => (codePageId ? (app.pages.find((p) => p.id === codePageId) ?? page) : page),
+    [app, codePageId, page],
+  )
   const codeComponent = useMemo(
     () =>
-      codeComponentId
-        ? (app.pages.flatMap((p) => p.components).find((c) => c.id === codeComponentId) ?? null)
+      codeTarget?.kind === 'component'
+        ? (codePage.components.find((c) => c.id === codeTarget.id) ?? null)
         : null,
-    [app, codeComponentId],
+    [codePage, codeTarget],
   )
 
-  // Server compile, debounced: when the open component's code changes,
-  // ask POST /api/studio/compile for each event that has code. It never
-  // blocks Save — the result just shows in red in the panel (and, via
-  // onCodeDiagnostics, on the canvas).
-  const codeEventsJson = codeComponent ? JSON.stringify(codeComponent.events) : ''
+  // Server compile, debounced: when the open code changes, ask
+  // POST /api/studio/compile for each event that has code — the
+  // component's events, and the page's own events when the window is
+  // on the page. (Declarations are checked locally only: they are not
+  // one event.) It never blocks Save — the result just shows in red
+  // in the panel (and, via onCodeDiagnostics, on the canvas).
+  const codeEventsJson = JSON.stringify({
+    component: codeComponent?.events ?? {},
+    page: codePage.events ?? {},
+  })
   useEffect(() => {
-    if (!codeComponent) {
+    // Only while the code window is open — otherwise every builder
+    // edit would re-compile the whole page.
+    if (!codeTarget) {
       setCodeDiagnostics([])
       codeDiagnosticsRef.current = []
       return
     }
-    const componentId = codeComponent.id
-    const events = JSON.parse(codeEventsJson) as Record<string, string>
+    const parsed = JSON.parse(codeEventsJson) as { component: Record<string, string>; page: Record<string, string> }
+    // Page and component events are compiled separately: a page and a
+    // component can both have an OnLoad, and only the page's code may
+    // use the page's (General)/(Declarations) variables.
+    const jobs: { event: string; code: string; id: string; declarations?: string }[] = []
+    for (const [event, code] of Object.entries(parsed.page)) {
+      if (code?.trim()) jobs.push({ event, code, id: codePage.id, declarations: codePage.declarations ?? '' })
+    }
+    for (const [event, code] of Object.entries(parsed.component)) {
+      if (code?.trim()) jobs.push({ event, code, id: codeComponent?.id ?? codePage.id })
+    }
+    if (jobs.length === 0) {
+      setCodeDiagnostics([])
+      codeDiagnosticsRef.current = []
+      return
+    }
     const timer = setTimeout(() => {
       void (async () => {
         const all: DesignDiagnostic[] = []
-        for (const [event, code] of Object.entries(events)) {
-          if (!code || !code.trim()) continue
+        for (const job of jobs) {
           try {
-            const result = await compileStudioCode(props.appId ?? 'new', componentId, event, code)
+            const result = await compileStudioCode(props.appId ?? 'new', job.id, job.event, job.code, job.declarations)
             all.push(...result.diagnostics)
           } catch {
             // The editor's local checks still run; a failed compile call
@@ -132,7 +161,7 @@ export default function Builder(props: Props) {
     }, 700)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [codeEventsJson, codeComponent?.id])
+  }, [codeEventsJson, codeComponent?.id, codePage.id, codeTarget])
   function updatePage(pageId: string, fn: (p: typeof page) => typeof page) {
     setApp((a) => ({ ...a, pages: a.pages.map((p) => (p.id === pageId ? fn(p) : p)) }))
   }
@@ -153,7 +182,33 @@ export default function Builder(props: Props) {
   function addComponent(type: ComponentType, x: number, y: number, parentId: string | null) {
     const comp = createEmptyComponent(type, x, y)
     comp.props = defaultProps(type)
-    comp.name = `${type} ${page.components.filter((c) => c.type === type).length + 1}`
+    // VB6 names have no spaces: Button1, Text1, MenuBar1 — not
+    // "button 1". Code refers to a component by this name.
+    const baseName =
+      type === 'menubar' ? 'MenuBar' : type === 'menuitem' ? 'MenuItem' : type.charAt(0).toUpperCase() + type.slice(1)
+    comp.name = `${baseName}${page.components.filter((c) => c.type === type).length + 1}`
+    // A new component must look like what it is, in Design AND in
+    // Preview (both read comp.style, so these defaults show in both).
+    // The old transparent default made a new button invisible in
+    // Preview while Design painted it blue with its own CSS.
+    switch (type) {
+      case 'button':
+        comp.style = { ...comp.style, backgroundColor: '#007aff', color: '#ffffff', borderRadius: 8 }
+        break
+      case 'input':
+        comp.style = { ...comp.style, backgroundColor: '#ffffff', borderColor: '#d2d2d7', borderWidth: 1, borderRadius: 8 }
+        break
+      case 'list':
+      case 'table':
+      case 'menubar':
+        comp.style = { ...comp.style, backgroundColor: '#ffffff', borderColor: '#e5e5ea', borderWidth: 1, borderRadius: 8 }
+        break
+      case 'container':
+        comp.style = { ...comp.style, backgroundColor: '#f5f5f7', borderColor: '#e5e5ea', borderWidth: 1, borderRadius: 8 }
+        break
+      default:
+        break
+    }
     if (parentId) {
       const parent = page.components.find((c) => c.id === parentId)
       if (parent) {
@@ -182,7 +237,7 @@ export default function Builder(props: Props) {
     }
     updatePage(page.id, (p) => ({ ...p, components: p.components.filter((c) => !doomed.has(c.id)) }))
     setSelectedId(null)
-    if (codeComponentId === id) setCodeComponentId(null)
+    if (codeTarget?.kind === 'component' && codeTarget.id === id) setCodeTarget(null)
   }
 
   function handleMoveEnd(id: string, absX: number, absY: number) {
@@ -200,8 +255,12 @@ export default function Builder(props: Props) {
     }
   }
 
-  function addPage(name: string, layout: Layout) {
+  function addPage(name: string, layout: Layout, width?: number, height?: number) {
     const p = createEmptyPage(name, layout)
+    if (layout === 'custom') {
+      p.width = Math.max(200, width ?? 1280)
+      p.height = Math.max(200, height ?? 800)
+    }
     setApp((a) => ({ ...a, pages: [...a.pages, p] }))
     setActivePageId(p.id)
     setSelectedId(null)
@@ -248,27 +307,49 @@ export default function Builder(props: Props) {
 
   function openCode(id: string) {
     setSelectedId(id)
-    setCodeComponentId(id)
+    // A component's code lives on the component: deleting the
+    // component deletes its code, so there is nothing else to clean up.
+    setCodePageId(page.id)
+    setCodeTarget({ kind: 'component', id })
+  }
+
+  function openPageCode(pageId: string, target: CodeTarget = { kind: 'page' }) {
+    setActivePageId(pageId)
+    setCodePageId(pageId)
+    setCodeTarget(target)
   }
 
   function handleCodeEventsChange(componentId: string, events: ComponentEvents) {
     updateComponent(componentId, { events })
   }
 
+  function handlePageEventsChange(pageId: string, events: PageEvents) {
+    updatePage(pageId, (p) => ({ ...p, events }))
+  }
+
+  function handlePageDeclarationsChange(pageId: string, declarations: string) {
+    updatePage(pageId, (p) => ({ ...p, declarations }))
+  }
+
   return (
     <div className="studio">
       <div className="studio-top">
-        <label className="studio-name">
-          App name
-          <input
-            value={app.name}
-            onChange={(e) => setApp((a) => ({ ...a, name: e.target.value }))}
-          />
-        </label>
+        {/* The app is already chosen on the My Apps screen, and its
+            name is changed in App Settings — not typed again here.
+            Pages belong to this app; there is no app dropdown here. */}
+        <span className="studio-name" title={app.name}>{app.name}</span>
         <span className="small muted">
           {app.pages.length} page{app.pages.length === 1 ? '' : 's'} · {page.components.length} components on this page
         </span>
         <span className="studio-actions">
+          {selected && (
+            <button className="btn" onClick={() => openCode(selected.id)}>
+              Write code
+            </button>
+          )}
+          <button className="btn" onClick={() => openPageCode(page.id)} title="This page's own code — Load, Activate, Unload — like a VB6 Form">
+            Page code
+          </button>
           <button className="btn" aria-pressed={preview} onClick={() => { setPreview((v) => !v); setSelectedId(null) }}>
             {preview ? 'Back to editing' : 'Preview'}
           </button>
@@ -303,18 +384,9 @@ export default function Builder(props: Props) {
 
       <div className="studio-main">
         <div className="studio-left">
-          <PagesPanel
-            app={app}
-            activePageId={page.id}
-            onSelectPage={(id) => {
-              setActivePageId(id)
-              setSelectedId(null)
-            }}
-            onAddPage={addPage}
-            onDeletePage={deletePage}
-            onSetLanding={setLanding}
-            onLayoutChange={changeLayout}
-          />
+          {/* Components FIRST, at the top — the old layout buried them
+              below Pages, so you had to scroll to find how to add
+              anything to the canvas. */}
           <aside className="panel palette">
             <h2>Components</h2>
             <p className="hint">Drag onto the canvas, or click to add. Double-click a component to write its code.</p>
@@ -337,6 +409,19 @@ export default function Builder(props: Props) {
               </div>
             ))}
           </aside>
+          <PagesPanel
+            app={app}
+            activePageId={page.id}
+            onSelectPage={(id) => {
+              setActivePageId(id)
+              setSelectedId(null)
+            }}
+            onAddPage={addPage}
+            onDeletePage={deletePage}
+            onSetLanding={setLanding}
+            onLayoutChange={changeLayout}
+            onOpenPageCode={(pageId) => openPageCode(pageId)}
+          />
         </div>
 
         <Canvas
@@ -367,18 +452,37 @@ export default function Builder(props: Props) {
         />
       </div>
 
-      {codeComponent && (
-        <div className="panel">
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <span className="small muted">Double-click a component to write its code. Code is saved with the app version.</span>
-            <button className="btn btn-ghost btn-sm" onClick={() => setCodeComponentId(null)}>Close code</button>
+      {/* VB6 code window: a popup in the middle of the screen, not a
+          panel buried below the builder. Double-click (or Write code)
+          opens a component's code; Page code opens the page's own code.
+          Esc or Close shuts it. */}
+      {codeTarget && (
+        <div
+          className="code-modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Code for ${codePage.name}`}
+          onClick={() => setCodeTarget(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setCodeTarget(null)
+          }}
+        >
+          <div className="code-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="row" style={{ justifyContent: 'flex-end', marginBottom: 8 }}>
+              <button className="btn btn-ghost btn-sm" onClick={() => setCodeTarget(null)}>Close code ✕</button>
+            </div>
+            <CodeEditorPanel
+              app={app}
+              page={codePage}
+              component={codeComponent}
+              initialTarget={codeTarget}
+              diagnostics={codeDiagnostics}
+              onEventsChange={handleCodeEventsChange}
+              onPageEventsChange={handlePageEventsChange}
+              onPageDeclarationsChange={handlePageDeclarationsChange}
+              onSelectTarget={(t) => setCodeTarget(t)}
+            />
           </div>
-          <CodeEditorPanel
-            app={app}
-            component={codeComponent}
-            diagnostics={codeDiagnostics}
-            onEventsChange={handleCodeEventsChange}
-          />
         </div>
       )}
 

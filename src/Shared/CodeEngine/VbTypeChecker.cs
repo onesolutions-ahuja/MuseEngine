@@ -71,8 +71,26 @@ internal sealed class VbTypeChecker
 
     public IReadOnlyList<CodeDiagnostic> Diagnostics => _diagnostics;
 
-    public void Check(VbProgram program)
+    /// <summary>
+    /// Checks a parsed program. `knownVariables` is the page's
+    /// (General)/(Declarations) section: name -> VB6 type, for example
+    /// { "Total": "Integer" }. Those are module-level variables in VB6 —
+    /// every handler on the page can use them without a Dim of its own —
+    /// so they are declared in an outer scope before the procedures
+    /// are checked. Without this, a page OnLoad using a declared
+    /// variable would fail as "undeclared" at Publish time.
+    /// </summary>
+    public void Check(VbProgram program, IReadOnlyDictionary<string, string>? knownVariables = null)
     {
+        if (knownVariables is { Count: > 0 })
+        {
+            PushScope();
+            foreach (var (name, vbType) in knownVariables)
+            {
+                Declare(name, MapVbType(vbType, 1), 1);
+            }
+        }
+
         foreach (var procedure in program.Procedures)
         {
             _procedures[procedure.Name] = procedure;
@@ -89,6 +107,11 @@ internal sealed class VbTypeChecker
             _functionName = null;
             _functionReturnType = null;
             CheckStatements(program.TopLevelStatements);
+            PopScope();
+        }
+
+        if (knownVariables is { Count: > 0 })
+        {
             PopScope();
         }
     }
