@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Shared\Infrastructure\Platform.Infrastructure.csproj" />
+    <ProjectReference Include="..\Modules\Identity\Platform.Modules.Identity.csproj" />
+    <ProjectReference Include="..\Modules\Metadata\Platform.Modules.Metadata.csproj" />
+    <ProjectReference Include="..\Modules\Studio\Platform.Modules.Studio.csproj" />
+    <ProjectReference Include="..\Modules\Security\Platform.Modules.Security.csproj" />
+    <ProjectReference Include="..\Modules\Store\Platform.Modules.Store.csproj" />
+    <ProjectReference Include="..\Modules\CompanySetting\Platform.Modules.CompanySetting.csproj" />
+    <ProjectReference Include="..\Modules\NamedCredentials\Platform.Modules.NamedCredentials.csproj" />
+    <ProjectReference Include="..\Modules\AppSwitcher\Platform.Modules.AppSwitcher.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <!-- WebApplicationFactory in the tests needs the generated Program class. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Platform.Tests" />
+  </ItemGroup>
+
+</Project>

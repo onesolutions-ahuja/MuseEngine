@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>dotnet-PublishWorker-6bf0b984-4f33-48d7-ad45-5b59ccc600b5</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Shared\Infrastructure\Platform.Infrastructure.csproj" />
+    <ProjectReference Include="..\Shared\DataResolver\Platform.DataResolver.csproj" />
+    <ProjectReference Include="..\Shared\CodeEngine\Platform.CodeEngine.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,26 @@
+.page {
+  background-color: transparent;
+  border-width: 0;
+  border-style: solid;
+  border-color: transparent;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+  margin: 0 auto;
+  max-width: 640px;
+  color: #1a1a1a;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 16px;
+  font-weight: 400;
+  opacity: 1;
+  z-index: 0;
+  cursor: default;
+}
+
+.ok {
+  color: #1a7f37;
+}
+
+.error {
+  color: #b3261e;
+}
