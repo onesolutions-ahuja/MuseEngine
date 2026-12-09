@@ -79,11 +79,15 @@ if (signingKeyProvider.IsDevelopmentFallback)
 app.MapLoginEndpoints();
 app.MapSecurityEndpoints();
 app.MapMetadataEndpoints();
+app.MapStoreEndpoints();
+app.MapCompanySettingEndpoints();
+app.MapAppSwitcherEndpoints();
+app.MapNamedCredentialEndpoints();
 
 app.MapGet("/", (IReadOnlyList<IModule> registeredModules) => Results.Ok(new
 {
     platform = "MuseEngine",
-    phase = "4 — Object Manager",
+    phase = "5–8 — Modules 5–8 merged",
     modules = registeredModules
         .OrderBy(m => m.ModuleNumber)
         .Select(m => new { number = m.ModuleNumber, name = m.Name }),

@@ -17,8 +17,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\Modules\AppSwitcher\Platform.Modules.AppSwitcher.csproj" />
+    <ProjectReference Include="..\..\src\Modules\CompanySetting\Platform.Modules.CompanySetting.csproj" />
     <ProjectReference Include="..\..\src\Modules\Identity\Platform.Modules.Identity.csproj" />
     <ProjectReference Include="..\..\src\Modules\Metadata\Platform.Modules.Metadata.csproj" />
+    <ProjectReference Include="..\..\src\Modules\NamedCredentials\Platform.Modules.NamedCredentials.csproj" />
     <ProjectReference Include="..\..\src\Modules\Security\Platform.Modules.Security.csproj" />
     <ProjectReference Include="..\..\src\Platform.Api\Platform.Api.csproj" />
     <ProjectReference Include="..\..\src\Shared\CodeEngine\Platform.CodeEngine.csproj" />

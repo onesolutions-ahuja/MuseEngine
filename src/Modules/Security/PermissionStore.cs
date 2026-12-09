@@ -42,8 +42,14 @@ public interface IPermissionStore
 
 /// <summary>
 /// PostgreSQL implementation of <see cref="IPermissionStore"/>.
-/// No method applies a tenant filter in SQL: the caller must pass a
-/// tenant-scoped connection, and RLS on every table does the filtering.
+/// Tenant scoping comes from the caller passing a tenant-scoped
+/// connection (RLS), AND from an explicit tenant filter in the
+/// existence checks below: local dev runs the API as the postgres
+/// superuser, and a superuser bypasses RLS, so an unfiltered EXISTS
+/// would see another tenant's permission sets and wrongly refuse a
+/// first-time admin bootstrap. The filter reads the same
+/// app.tenant_id setting RLS uses, so it agrees with RLS and costs
+/// nothing when RLS is active.
 /// </summary>
 public sealed class DbPermissionStore : IPermissionStore
 {
@@ -71,7 +77,7 @@ public sealed class DbPermissionStore : IPermissionStore
     public async Task<bool> HasAnyPermissionSetsAsync(TenantConnection connection, CancellationToken cancellationToken = default)
     {
         await using var command = new NpgsqlCommand(
-            "SELECT EXISTS (SELECT 1 FROM permission_sets)",
+            "SELECT EXISTS (SELECT 1 FROM permission_sets WHERE tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)",
             connection.Connection, connection.Transaction);
         var value = await command.ExecuteScalarAsync(cancellationToken);
         return value is bool exists && exists;
@@ -93,7 +99,8 @@ public sealed class DbPermissionStore : IPermissionStore
                   ON s.tenant_id = a.tenant_id
                  AND s.permission_set_id = a.permission_set_id
                  AND s.system_permission = @permission
-                 AND s.granted)
+                 AND s.granted
+               WHERE a.tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
             """,
             connection.Connection, connection.Transaction);
         command.Parameters.AddWithValue("permission", systemPermission);
@@ -112,7 +119,8 @@ public sealed class DbPermissionStore : IPermissionStore
                   ON s.tenant_id = a.tenant_id
                  AND s.permission_set_id = a.permission_set_id
                  AND s.system_permission = 'manage_users'
-                 AND s.granted)
+                 AND s.granted
+               WHERE a.tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
             """,
             connection.Connection, connection.Transaction);
         var value = await command.ExecuteScalarAsync(cancellationToken);

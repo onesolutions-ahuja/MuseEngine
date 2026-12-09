@@ -1,45 +1,61 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import Dashboard from './pages/Dashboard'
+import Login from './pages/Login'
+import Marketing from './pages/Marketing'
+import { getToken } from './api'
 
-type Health = { status: string; time: string } | null
+// Routes: / is the marketing site, /login is the login page, and
+// /dashboard is the signed-in admin area. The API stays at /api.
+type Route = '/' | '/login' | '/dashboard'
 
-// Phase 1 skeleton: the platform home page. It checks that the Platform
-// API is up and shows the modules registered so far. Login, App Studio,
-// App Switcher and the rest arrive in later phases.
+function routeFromPath(path: string): Route {
+  if (path === '/login') return '/login'
+  if (path === '/dashboard') return '/dashboard'
+  return '/'
+}
+
 export default function App() {
-  const [health, setHealth] = useState<Health>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [route, setRoute] = useState<Route>(() => routeFromPath(window.location.pathname))
+  const [signedIn, setSignedIn] = useState<boolean>(() => getToken() !== null)
 
-  useEffect(() => {
-    fetch('/health')
-      .then((response) => {
-        if (!response.ok) {
-          throw new Error(`API answered ${response.status}`)
-        }
-        return response.json()
-      })
-      .then((data: Health) => setHealth(data))
-      .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : 'Could not reach the API')
-      })
+  const navigate = useCallback((next: Route) => {
+    window.history.pushState(null, '', next)
+    setRoute(next)
   }, [])
 
-  return (
-    <main className="page">
-      <h1>MuseEngine</h1>
-      <p>
-        Multi-tenant platform. Phase 1 — Foundations. App Studio, login and
-        published apps arrive in later phases.
-      </p>
-      {health ? (
-        <p className="ok">Platform API is up ({health.status}).</p>
-      ) : error ? (
-        <p className="error">
-          Platform API is not reachable: {error}. Start it with{' '}
-          <code>dotnet run --project src/Platform.Api</code>.
-        </p>
-      ) : (
-        <p>Checking the Platform API…</p>
-      )}
-    </main>
-  )
+  useEffect(() => {
+    const onPop = () => setRoute(routeFromPath(window.location.pathname))
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  // Signed-in users who land on / or /login go to the dashboard.
+  useEffect(() => {
+    if (signedIn && route !== '/dashboard') navigate('/dashboard')
+    if (!signedIn && route === '/dashboard') navigate('/login')
+  }, [signedIn, route, navigate])
+
+  if (route === '/login') {
+    return (
+      <Login
+        onDone={() => {
+          setSignedIn(true)
+          navigate('/dashboard')
+        }}
+      />
+    )
+  }
+
+  if (route === '/dashboard') {
+    return (
+      <Dashboard
+        onLogout={() => {
+          setSignedIn(false)
+          navigate('/login')
+        }}
+      />
+    )
+  }
+
+  return <Marketing onLogin={() => navigate('/login')} />
 }

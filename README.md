@@ -59,6 +59,420 @@ docs/architecture.md            How the plan maps to this repo, Phase 1 scope
 .github/workflows/ci.yml       Build + test on every push / pull request
 ```
 
+## Phase 5 status — Modules 5–8 merged, plus UI
+
+Merged 2026-12-09 into this tree and pushed to GitHub main. The
+per-module sections below were written in the isolated copies before
+the merge, so their "not built yet" lists are pre-merge; the merged
+state is:
+
+- Module 5 App Store: migration 005_store.sql (packages only —
+  its apps/app_versions/app_publications tables were stripped;
+  006 owns the registry). StoreStore reads landing_page /
+  token_lifetime_seconds from app_settings and writes apps
+  through the unified registry (slug derived from the package
+  name, source 'store', settings row written on install).
+- Module 7 App Switcher: unified registry 006_app_registry.sql
+  (slug + name both kept, app_settings holds landing page and
+  token lifetime). Module 6 is 007_company_setting.sql, Module 8
+  is 008_named_credentials.sql.
+- UI: / is the marketing site (Coming Soon), /login is the
+  two-step login page, /dashboard is the macOS-style admin area.
+  The API stays at /api.
+- WARNING: tenant isolation rests on RLS, and a PostgreSQL
+  superuser bypasses RLS entirely, even when forced. The local
+  scripts default to the postgres user, so never run the API as
+  postgres with real tenant data — use a limited app role.
+  PermissionStore and StoreStore also filter by tenant id in SQL
+  as a second line of defence.
+- Still not built: Module 3 App Studio (page builder, converter,
+  Publisher, App Runner), the superadmin design discussed
+  2026-12-09, Modules 9–12.
+
+## Phase 5 status — Module 5 App Store
+
+Done in this step:
+
+- Global packages (`db/migrations/005_store.sql`): `store_packages`
+  and `store_package_versions` have no RLS — they are the shared
+  catalogue every tenant reads. Publish Global lists an app there
+  so other tenants can install it. A package name is unique across
+  the platform; the same name by another tenant is refused with
+  409. Publishing a new version of your own package adds version
+  2, 3, … Unlist removes a package from the catalogue and blocks
+  new installs.
+- Tenant apps (`apps`, `app_versions`, `app_publications` in the
+  same migration): RLS is enabled and forced, and the Store data
+  layer also passes the tenant id explicitly on every read and
+  write, so tenant isolation holds even when the API runs as the
+  postgres superuser (which bypasses RLS). One live publication
+  per app, enforced by a partial unique index. This is the app
+  registry Module 3 App Studio and Module 7 App Switcher will
+  share: Module 3 owns editing the app definition, Module 7 owns
+  launching it.
+- Install = upsert metadata and data + editable copy as version 0.
+  Required objects and fields are reused when they already exist
+  and added when they do not; match fields are forced indexed on
+  creation. Required data rows are matched on an indexed text
+  field: update if one matches, insert if none, error if more than
+  one matches. Nothing is ever deleted by an install. Installing
+  the same package version twice is a no-op that returns the
+  existing app.
+- Versioning: the first installed version is version 0, protected
+  and never deleted (delete is refused with 409), and it is the
+  live published version. Edited versions are 1 to 10; saving the
+  11th deletes version 1 first, so at most 10 non-protected
+  versions are kept. When the publisher releases a new version,
+  installing it only adds the new definition as a new, not-live
+  version — the tenant's edited copy is never touched (no global
+  updates). The tenant stays on their copy.
+- First-install permissions: on a tenant with no permission sets
+  at all, install creates a "Tenant Admin" base profile for the
+  installer with full read/create/edit/delete on the required
+  objects and read/edit on their fields, so the data upsert can
+  run. As soon as permission sets exist, this never runs again.
+- Endpoints (`/api/store/...`): list/get packages, Publish Global,
+  unlist, install, list tenant apps, list/save/delete app versions.
+  Publish needs `manage_store`, install and version changes need
+  `manage_apps`; both use the Module 4 bootstrap (while nobody in
+  the tenant holds the permission yet, any signed-in user may do
+  it). 401 without a token, 403 without permission, 404 for a
+  missing package/app/version, 409 for protected or conflicting.
+- Hardening found by the live check: the Module 4 existence checks
+  (`HasAnyPermissionSetsAsync`, `HasAnySystemPermissionHolderAsync`,
+  `HasAnyManageUsersHolderAsync`) had no tenant filter in SQL and
+  relied on RLS alone, so under the postgres superuser they saw
+  another tenant's permission sets and wrongly skipped the
+  first-install bootstrap. They now filter on
+  `current_setting('app.tenant_id')` as well. The Store's own
+  tenant reads/writes pass the tenant id explicitly for the same
+  reason.
+- Tests: `StoreDbTests` (12 tests: Publish Global v1 then v2, same
+  name by another tenant refused, bad definition rejected, install
+  creates app + v0 protected/live with upserted data, install
+  twice is idempotent, install updates an existing record instead
+  of duplicating, install reuses an existing object/field, newer
+  version does not touch the edited copy, delete v0 refused and
+  delete v1 works, rotation saving version 11 deletes version 1,
+  cross-tenant app not visible, unlist removes from the list and
+  blocks install) and `StoreApiTests` (HTTP: 401 without a token,
+  publish/install/versions flow across two tenants, install of an
+  unknown package 404, publish with a bad definition 400).
+  `dotnet test` still does not run in the small VM (vstest cannot
+  connect to the test host, same as Phases 1–4), so the same
+  behaviour was verified with a live HTTP test against local
+  PostgreSQL: 19/19 checks passed (publish v1/v2, install with
+  object/field/record upsert, idempotent re-install, v0 delete
+  refused, rotation v1 deleted and v0 kept, v2 install adds a new
+  version without touching the edited copy, seed record updated
+  not duplicated, cross-tenant isolation). CI on GitHub is the
+  real test check.
+
+Not built yet (next phases, in plan order):
+
+- Modules 3, 6, 7, 8 as working features
+- The Data Resolver and Code Engine beyond their skeletons
+- The converter (Publish), Publish Worker queue, App Runner loading
+- Real key-vault and Redis wiring, blob storage, callout gateway
+
+## Phase 5 status — Module 6 Company Setting
+
+Done in this step:
+
+- Company Setting is the `@tenant` system object: one `objects`
+  row per tenant (`api_name="tenant"`, `is_system=true`,
+  `is_deletable=false`) and one record in the shared `records`
+  table. Base fields: `name` (auto Name field, required,
+  indexed), `tenant_id` (text, required, unique, indexed; the
+  tenant UUID as text, set by the platform, never changeable by a
+  user), `tax_number` (text, optional). The company name also
+  lives in the global `tenants` table, which is the source of
+  truth; the record mirrors it, and the service syncs the stored
+  name and `tenant_id` from `tenants` on read.
+- Custom fields are added through the normal Module 2 Object
+  Manager endpoints (gated on `manage_objects`; the unsafe-delete
+  lock applies) and are then readable and writable as
+  `@tenant.newfield`, e.g. `@tenant.company_logo`. The Company
+  Setting service does not duplicate field creation.
+- The `tenant` object can never be deleted: the service always
+  refuses with 409, and the Object Manager already refuses
+  system objects, so `DELETE /api/objects/tenant` returns 409.
+- Migration `005_company_setting.sql` only relaxes the `objects`
+  reserved-name CHECK so reserved names are allowed for system
+  objects only (`(api_name <> 'tenant' AND api_name <>
+  'credential') OR is_system`); the tenant object, its fields and
+  its record are created by the service on first use, not seeded
+  by the migration. User-created objects still cannot be called
+  `tenant` or `credential`.
+- Endpoints: `GET /api/company-setting` (record plus fields with
+  `@tenant.<field>` paths), `PUT /api/company-setting` (bare JSON
+  object of field values, partial updates merge), `GET
+  /api/company-setting/fields`. Read is open to any signed-in
+  user of the tenant (RLS confines it to the tenant's own
+  record); edit needs the new system permission
+  `manage_company_setting`, with the usual bootstrap — until
+  anyone in the tenant holds it, the first user may edit.
+  Changing `tenant_id` is refused with 400, an unknown field
+  with 400, no token with 401, no permission with 403.
+- Tests: the service against PostgreSQL (`CompanySettingDbTests`:
+  migration 005 CHECK, object plus single record creation,
+  idempotency, custom field read as `@tenant.*`, name sync to
+  `tenants`, `tenant_id` change refused, unknown field refused,
+  delete always refused, cross-tenant RLS isolation, edit
+  permission bootstrap-then-deny, secret field never returned)
+  and the endpoints over real HTTP (`CompanySettingApiTests`:
+  401 without token, GET, PUT tax number, PUT `tenant_id`
+  change → 400, PUT unknown field → 400, fields list, DELETE
+  `/api/objects/tenant` → 409). `dotnet test` still does not run
+  in the small VM (vstest cannot connect to the test host), so
+  the same checks were verified with a live HTTP test against
+  local PostgreSQL instead: 14/14 checks passed (login, GET/PUT,
+  `tenant_id` change → 400, unknown field → 400, fields list,
+  custom field added through the Object Manager and read back as
+  `@tenant.company_logo`, DELETE tenant object → 409,
+  cross-tenant read blocked — a second tenant sees only its own
+  record). CI on GitHub is the real test check. Two bugs found
+  by the live test and fixed in this step: the `tenant` object
+  must be inserted with `is_system=true` (the CHECK only allows
+  a reserved name when it is already true), and an unknown field
+  in the PUT body is a 400, not a 404.
+
+Not built yet (next phases, in plan order):
+
+- Modules 3, 5, 7, 8 as working features
+- The Data Resolver and Code Engine beyond their skeletons
+- The converter (Publish), Publish Worker queue, App Runner loading
+- Real key-vault and Redis wiring, blob storage, callout gateway
+
+## Phase 5 status — Module 7 App Switcher (merged registry)
+
+Done in this step:
+
+- Unified published-app registry (`db/migrations/006_app_registry.sql`),
+  merging Module 7 with Module 5 App Store: `apps`, `app_settings`,
+  `app_versions`, `app_publications`. The two parallel modules each
+  created their own `apps` table and they conflicted — Module 7 was
+  slug-based, Module 5 was name-based with `publisher_tenant_id`,
+  `source_package_id` and `is_live` — so the unified table keeps
+  both keys: `slug` (unique per tenant, the launch address) and
+  `name` (unique per tenant, the Store machine name), plus
+  `publisher_tenant_id`, `source_package_id`,
+  `source_package_version` and `is_live`. `landing_page` and
+  `token_lifetime_seconds` live only in `app_settings`, not on
+  `apps`. RLS is enabled and forced on every new table, and a
+  partial unique index guarantees at most one live publication per
+  app. Migration 006 is numbered to run after Module 5's
+  `005_store.sql` and is order-independent: every CREATE is
+  `IF NOT EXISTS` and missing columns/indexes are added with
+  `ADD COLUMN IF NOT EXISTS`, with a backfill (slug from name, name
+  from slug) for rows the other module's table created first.
+  Module 5 merge notes (what the final merge must still do in
+  `005_store.sql` / `StoreStore.cs`): it stays 005 and runs first;
+  strip its `apps` / `app_versions` / `app_publications`
+  definitions (006 now owns them), keep `store_packages` /
+  `store_package_versions`, and change `StoreStore` to read
+  `landing_page` / `token_lifetime_seconds` from `app_settings`
+  and to write apps through the `RegisterPublishedAppAsync` seam.
+  Also: 006 adds `fk_app_permissions_app`, so any test cleanup
+  that deletes `apps` must delete `app_permissions` first (fixed
+  in `AppSwitcherDbTests` / `AppSwitcherApiTests` here; Module 5's
+  `StoreDbTests` cleanup needs the same fix on merge).
+  The other parallel modules also used 005, so on final merge
+  renumber them after 006: Module 6 to `007_company_setting.sql`,
+  Module 8 to `008_named_credentials.sql` (Module 5 stays 005,
+  this registry is 006). No `apps` table existed before this phase
+  (Module 3 is not built yet), so Module 7 defines the registry
+  the Module 3 Publisher and the Module 5 Store installer
+  populate: they register apps and publish versions through
+  `RegisterPublishedAppAsync` / `PublishAppVersionAsync`, which
+  insert the app and its settings, then insert the version and flip
+  the live pointer in one transaction (the old live publication
+  becomes superseded). `RegisterPublishedAppAsync` also takes the
+  optional Store fields (`name`, `publisherTenantId`,
+  `sourcePackageId`, `sourcePackageVersion`); an own app defaults
+  name to its slug and publisher to its own tenant. Publishing a
+  version also sets the app-level `is_live` flag. App slugs are
+  lowercase letters, digits and hyphens, starting with a letter or
+  digit, at most 64 characters. Launch URL is `/apps/{slug}` (App
+  Runner serves it later).
+- WARNING, found while live-testing this merge (pre-existing,
+  not caused by it): tenant isolation rests on RLS, and a
+  PostgreSQL superuser bypasses RLS entirely, even when it is
+  forced. Running the API as `postgres` (as `scripts/run-local.sh`
+  does for local dev) made `GET /api/apps` list another tenant's
+  app and made its get/launch answer 200 instead of 404. Run the
+  API as the limited app role and it behaves correctly (other
+  tenant's app: 404). Before any real tenant data exists, the API
+  must refuse a superuser connection (or every query must also
+  filter `tenant_id` explicitly) — do not ship it running as
+  `postgres`.
+- The switcher itself: `GET /api/apps` lists the published apps the
+  signed-in user may open for that tenant, `GET /api/apps/{id}` and
+  `GET /api/apps/{id}/launch` return the launch target
+  (`/apps/{slug}`), and `GET /api/apps/landing` returns the user's
+  landing app, or `null` with `fallback: "setup"` and
+  `setupUrl: "/setup"` when there is none. A landing app is set per
+  user with `PUT /api/security/users/{userId}/landing-app`
+  (`users.landing_app_id`, from Module 4); the caller may set their
+  own, or an admin holding `manage_users` may set anyone's (while
+  nobody holds `manage_users` yet, any signed-in user may, so the
+  first admin can be set up). On login the user lands directly on
+  their landing app instead of the normal home / platform settings
+  page; with no landing app they land on the setup page.
+- Who may open an app: a user holding the `manage_apps` system
+  permission may open any app. If no `app_permissions` rows exist
+  for an app at all, it is open to everyone in the tenant
+  (default-open). Otherwise the user's effective app permissions
+  must contain `"open"`. Landing resolution never errors on login:
+  a missing, deleted, unpublished or not-openable landing app falls
+  back to the setup page. An app the user may not open answers 404
+  (the same as not found), so the list is the only place that
+  reveals which apps exist.
+- React shell (`client/src/AppSwitcher.tsx`): a single dropdown that
+  fetches `/api/apps/landing` then `/api/apps` with the token from
+  `localStorage['museengine_token']`. It redirects to the landing
+  app only when the current path is `/` (so it cannot loop while
+  `/apps/{slug}` is still served by this same app, until App Runner
+  exists), shows a sign-in message with no token, and "No published
+  apps yet" setup text when the list is empty.
+- Tests: visibility and slug rules with no database
+  (`AppSwitcherTests`), the service against PostgreSQL
+  (`AppSwitcherDbTests`: migration, RLS, list, publish supersede,
+  landing set/fallback/clear, restricted app hidden/shown,
+  other-tenant isolation), and the endpoints over real HTTP
+  (`AppSwitcherApiTests`). `dotnet test` still does not run in the
+  small VM (vstest cannot connect to the test host), so the same
+  checks were verified with a console verifier and a live HTTP test
+  against local PostgreSQL instead: 21/21 console checks passed and
+  the live test passed (login, list shows only this tenant's app,
+  landing app returned, launch gives `/apps/orders`, the other
+  tenant's app answers 404, no token answers 401). CI on GitHub is
+  the real test check.
+
+Not built yet (next phases, in plan order):
+
+- Modules 3, 5, 6, 8 as working features
+- The Data Resolver and Code Engine beyond their skeletons
+- The converter (Publish), Publish Worker queue, App Runner loading
+- Real key-vault and Redis wiring, blob storage, callout gateway
+
+- The Data Resolver and Code Engine beyond their skeletons
+- The converter (Publish), Publish Worker queue, App Runner loading
+- Real key-vault and Redis wiring, blob storage, callout gateway
+
+## Module 8 status — Named Credentials
+
+Done in this step (isolated copy `museengine-mod8`, not yet merged
+to main, not pushed to GitHub):
+
+- Named Credentials, like Salesforce (`db/migrations/005_named_credentials.sql`):
+  `named_credentials` (label, auth type, endpoint URL, token URL,
+  authorization URL, scopes, API-key header), `credential_secrets`
+  (one encrypted row per secret value), `credential_oauth_states`
+  (in-flight authorization-code flows, single-use, 10-minute
+  expiry, PKCE verifier stored encrypted). RLS is enabled and
+  forced on all three, so tenant isolation holds even for the table
+  owner. Secrets are never stored in `records.data`.
+- API name from the label on create (Uber → `uber`), unique per
+  tenant, and it is the call key: it can never change, so there is
+  no rename path at all. Auth types: `oauth2_authorization_code`,
+  `oauth2_client_credentials`, `api_key`, `basic`, `bearer`. The
+  endpoint must be an absolute HTTPS URL. The credential is also a
+  system table, like tenant: non-deletable as an object, with the
+  same security as the tenant object.
+- Secrets: envelope encryption, one data key per tenant, master key
+  in the key vault (`AesGcmCredentialEncryption`, AES-256-GCM, one
+  byte array per value — 12-byte nonce, 16-byte tag, ciphertext).
+  Secrets never reach the browser: the endpoints return secret
+  names only, and `GetSecretValueAsync` is server-side only, used
+  by the callout gateway and OAuth flows. A tampered value or a
+  value from another tenant fails to decrypt.
+- Call by API ID: `@credential.uber` resolves to the credential.
+  Anything after the credential name (`@credential.uber.api_key`)
+  is refused — settings and secrets are server-side only and are
+  never readable from a page. Usage is recorded in
+  `metadata_dependencies` (target object `credential`, target field
+  = the credential API name), written directly by the credential
+  store: `MetadataService.RecordDependencyAsync` requires a
+  `credential` row in the objects table, and there is none, because
+  Named Credentials are a system table, not an Object Manager
+  object.
+- Safety rule: deleting a credential is refused with 409 while any
+  app version uses it — old saved versions count, not just the live
+  one. The error lists the apps and versions that use it, so the
+  user can remove the reference first.
+- Callout gateway (`CalloutGateway`): the only way out to external
+  APIs. It injects the credential secret server-side (API-key
+  header, Basic, Bearer, or OAuth2 with automatic token refresh
+  and token storage). It only calls HTTPS, resolves the host and
+  refuses every resolved address that is not public (loopback,
+  RFC 1918, link-local, CGNAT, multicast, reserved, IPv6
+  loopback/link-local/unique-local), never follows redirects, caps
+  each call at 10 seconds and each reply at 1 MiB.
+- OAuth flows: authorization-code with PKCE (S256, state stored
+  single-use, marked used before the token exchange) and
+  client-credentials with automatic refresh. The token endpoint is
+  checked the same way as any callout (HTTPS, public address).
+- Endpoints (`/api/named-credentials`, `NamedCredentialEndpoints`):
+  list/create/get/update/delete, secret names/set/delete, usage
+  get/record, OAuth begin/complete, and a callout test endpoint.
+  Managing credentials needs the `manage_credentials` system
+  permission, with the same nobody-holds-it-yet bootstrap as
+  Module 2/4: while nobody in the tenant holds it, any signed-in
+  user may manage credentials, so the first admin can be set up.
+  As soon as someone holds it, only holders may.
+- Tests: encryption rules with no database
+  (`CredentialEncryptionTests`), the service and gateway against
+  PostgreSQL (`CredentialDbTests`: migration, RLS, API names,
+  secrets encrypted at rest and never returned, cross-tenant
+  isolation, delete blocked, `@credential` paths, OAuth
+  begin/complete; `CalloutGatewayTests`: header injection, SSRF
+  blocks, OAuth2 refresh, reply cap, public-address checks), and
+  the endpoints over real HTTP (`CredentialApiTests`: 401, the
+  admin gate and bootstrap, secret values never returned, delete
+  lock, OAuth begin/complete, blocked callout). `dotnet test` still
+  does not run in the small VM (vstest cannot connect to the test
+  host), so the same checks were verified with a console run
+  (20/20 checks) and a live HTTP test against local PostgreSQL
+  (14/14 checks). Note for the merge: Npgsql refuses several
+  statements in one prepared command (42601), so test cleanup
+  deletes use one statement per command; the same pattern in the
+  older test files will fail the same way when their cleanup runs.
+
+## UI status — macOS-style client (merged 2026-12-09)
+
+- Home page at `/`: marketing website for MuseEngine, with a Coming Soon badge,
+  how-it-works steps and a card for each of Modules 1–8.
+- Login page at `/login`: two-step login against the existing API — `POST
+  /api/login/step1` then `POST /api/login/step2`. The API stays at `/api`.
+  The token is stored in `localStorage` and the user is sent to `/dashboard`.
+  A wrong email, wrong password or disabled user all show the same message,
+  `Invalid email or password`, as Module 1 requires.
+- Dashboard at `/dashboard`: macOS look (light theme, rounded corners,
+  traffic-light dots, sidebar, small text, lots of white space) with a
+  sidebar for every module.
+  - Dashboard overview: API health, `GET /api/me`, and `GET
+    /api/security/me/permissions`.
+  - Users & Permissions (Module 4, live): roles (`GET/POST /api/security/roles`),
+    permission sets, assign, object / field / system permissions, set a
+    user's role, and the landing app (`GET/PUT /api/security/me/landing-app`).
+    There is no list-users or create-user API in this copy yet, so the screen
+    says so instead of inventing one.
+  - Object Manager (Module 2, live): list/create/delete objects, fields
+    (all 14 types), rename/delete field (409 names the apps using it),
+    field sets, and records (list/add/delete, JSON values).
+  - Tenants: no tenant API exists in this copy, so the screen shows the
+    signed-in tenant and explains what tenant management will do, instead
+    of a form that goes nowhere.
+  - App Store, Company Setting, App Switcher and Named Credentials: clean
+    "Coming soon in this module" screens in this copy — their APIs live in
+    the Modules 5–8 merge copies, not in this base copy, and no routes were
+    invented. The App Switcher screen does have the real landing-app editor.
+- Files: `client/src/api.ts`, `client/src/App.tsx`, `client/src/App.css`,
+  `client/src/pages/Marketing.tsx`, `client/src/pages/Login.tsx`,
+  `client/src/pages/Dashboard.tsx`. Backend (`src/`, `db/`, `tests/`) was
+  not touched. `npm run build` passes.
+
 ## Phase 4 status — Module 2 Object Manager
 
 Done in this step:

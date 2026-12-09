@@ -2,6 +2,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Shared\Infrastructure\Platform.Infrastructure.csproj" />
+    <ProjectReference Include="..\Identity\Platform.Modules.Identity.csproj" />
+    <ProjectReference Include="..\Metadata\Platform.Modules.Metadata.csproj" />
+    <ProjectReference Include="..\Security\Platform.Modules.Security.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

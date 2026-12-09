@@ -64,6 +64,17 @@ public interface IPermissionService
     Task<bool> HasAnyPermissionSetsAsync(TenantContext tenant, CancellationToken cancellationToken = default);
     Task<bool> HasAnyManageUsersHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default);
     Task<bool> HasAnyManageObjectsHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// True when any assigned user holds the named system permission
+    /// in this tenant. Used as the bootstrap for admin gates: while
+    /// nobody holds it yet, any signed-in user may do the action, so
+    /// the first admin can be set up; once someone holds it, only
+    /// holders may.
+    /// </summary>
+    Task<bool> HasAnySystemPermissionHolderAsync(TenantContext tenant, string systemPermission, CancellationToken cancellationToken = default);
+    Task<bool> HasAnyManageCompanySettingHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default);
+    Task<bool> HasAnyManageCredentialsHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default);
     Task<Guid> CreateRoleAsync(TenantContext tenant, Guid? parentRoleId, string name, string description, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Role>> GetRoleAncestorsAsync(TenantContext tenant, Guid roleId, CancellationToken cancellationToken = default);
     Task<Guid> CreatePermissionSetAsync(TenantContext tenant, string name, string description, bool isBaseProfile, CancellationToken cancellationToken = default);
@@ -83,6 +94,7 @@ public sealed class PermissionService : IPermissionService
     {
         "manage_users", "manage_roles", "manage_apps", "publish_apps",
         "manage_store", "manage_objects", "manage_credentials",
+        "manage_company_setting",
     };
 
     private readonly ITenantConnectionFactory connectionFactory;
@@ -205,10 +217,32 @@ public sealed class PermissionService : IPermissionService
     /// </summary>
     public async Task<bool> HasAnyManageObjectsHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default)
     {
+        return await HasAnySystemPermissionHolderAsync(tenant, "manage_objects", cancellationToken);
+    }
+
+    public async Task<bool> HasAnySystemPermissionHolderAsync(TenantContext tenant, string systemPermission, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(systemPermission);
+        if (!KnownSystemPermissions.Contains(systemPermission))
+        {
+            throw new InvalidOperationException($"Unknown system permission: {systemPermission}.");
+        }
         await using var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
-        var exists = await store.HasAnySystemPermissionHolderAsync(connection, "manage_objects", cancellationToken);
+        var exists = await store.HasAnySystemPermissionHolderAsync(connection, systemPermission, cancellationToken);
         await connection.CommitAsync(cancellationToken);
         return exists;
+    }
+
+    /// <summary>True when any assigned user holds manage_company_setting in this tenant (Module 6 bootstrap).</summary>
+    public async Task<bool> HasAnyManageCompanySettingHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default)
+    {
+        return await HasAnySystemPermissionHolderAsync(tenant, "manage_company_setting", cancellationToken);
+    }
+
+    /// <summary>True when any assigned user holds manage_credentials in this tenant (Module 8 bootstrap).</summary>
+    public async Task<bool> HasAnyManageCredentialsHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default)
+    {
+        return await HasAnySystemPermissionHolderAsync(tenant, "manage_credentials", cancellationToken);
     }
 
     public async Task<IReadOnlyList<Role>> GetRolesAsync(TenantContext tenant, CancellationToken cancellationToken = default)

@@ -19,7 +19,7 @@ public interface IMetadataStore
     Task<ObjectDefinition?> GetObjectByApiNameAsync(TenantConnection connection, string apiName, CancellationToken cancellationToken = default);
     Task<ObjectDefinition?> GetObjectByIdAsync(TenantConnection connection, Guid objectId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ObjectDefinition>> ListObjectsAsync(TenantConnection connection, CancellationToken cancellationToken = default);
-    Task<Guid> CreateObjectAsync(TenantConnection connection, string apiName, string label, CancellationToken cancellationToken = default);
+    Task<Guid> CreateObjectAsync(TenantConnection connection, string apiName, string label, CancellationToken cancellationToken = default, bool isSystem = false);
     Task SetObjectNameFieldAsync(TenantConnection connection, Guid objectId, Guid fieldId, CancellationToken cancellationToken = default);
     Task DeleteObjectAsync(TenantConnection connection, Guid objectId, CancellationToken cancellationToken = default);
 
@@ -114,13 +114,14 @@ public sealed class DbMetadataStore : IMetadataStore
         return result;
     }
 
-    public async Task<Guid> CreateObjectAsync(TenantConnection connection, string apiName, string label, CancellationToken cancellationToken = default)
+    public async Task<Guid> CreateObjectAsync(TenantConnection connection, string apiName, string label, CancellationToken cancellationToken = default, bool isSystem = false)
     {
         await using var command = new NpgsqlCommand(
-            "INSERT INTO objects (tenant_id, api_name, label) VALUES (NULLIF(current_setting('app.tenant_id', true), '')::uuid, $1, $2) RETURNING id",
+            "INSERT INTO objects (tenant_id, api_name, label, is_system) VALUES (NULLIF(current_setting('app.tenant_id', true), '')::uuid, $1, $2, $3) RETURNING id",
             connection.Connection, connection.Transaction);
         command.Parameters.AddWithValue(apiName);
         command.Parameters.AddWithValue(label);
+        command.Parameters.AddWithValue(isSystem);
         var id = await command.ExecuteScalarAsync(cancellationToken);
         return (Guid)id!;
     }

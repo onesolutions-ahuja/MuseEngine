@@ -4,11 +4,11 @@ using Platform.Infrastructure.Modules;
 namespace Platform.Modules.AppSwitcher;
 
 /// <summary>
-/// Module 7 — App Switcher (Phase 10 in the plan).
-/// A single dropdown listing the tenant's published apps; clicking one
-/// redirects to it. It first lands on the setup page. A landing app can
-/// be set in User Management, so login can go straight to that app.
-/// Phase 1: skeleton.
+/// Module 7 — App Switcher (Phase 5 in the plan).
+/// A single dropdown listing the tenant's published apps; clicking
+/// one redirects to it. It first lands on the setup page. A landing
+/// app can be set in User Management, so login can go straight to
+/// that app.
 /// </summary>
 public sealed class AppSwitcherModule : IModule
 {
@@ -18,7 +18,7 @@ public sealed class AppSwitcherModule : IModule
 
     public void RegisterServices(IServiceCollection services)
     {
-        // Phase 10 will register: the app list for the tenant and the
-        // per-user landing-app setting.
+        services.AddSingleton<IAppSwitcherStore, DbAppSwitcherStore>();
+        services.AddSingleton<IAppSwitcherService, AppSwitcherService>();
     }
 }

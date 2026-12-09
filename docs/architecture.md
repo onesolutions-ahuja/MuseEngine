@@ -60,6 +60,150 @@ These were open questions in the plan, answered before coding:
 8. Page builder has 4 layouts: mobile, desktop, tablet and custom. If
    a layout is designed, load it; otherwise fit to the screen size.
 
+## Phase 5 scope — Modules 5–8 merged
+
+Merged 2026-12-09. Migrations: 005_store.sql (packages only),
+006_app_registry.sql (unified apps/app_settings/app_versions/
+app_publications, slug + name), 007_company_setting.sql,
+008_named_credentials.sql. StoreStore was adapted on merge to
+the unified registry (see README Phase 5 status). The per-module
+sections below were written in the isolated copies before the
+merge.
+
+## Phase 5 scope — Module 5 App Store
+
+In: global packages (`store_packages`, `store_package_versions`,
+no RLS — the shared catalogue), Publish Global (new version =
+max + 1; same name by another tenant refused with 409; definition
+validated before writing), unlist (removes from the catalogue,
+blocks new installs), tenant apps (`apps`, `app_versions`,
+`app_publications`; RLS enabled and forced, plus the tenant id
+passed explicitly on every Store read/write, because local dev
+runs the API as the postgres superuser and a superuser bypasses
+RLS), one live publication per app (partial unique index), install
+= metadata upsert (reuse existing objects/fields, add missing
+ones, match fields forced indexed) + data upsert (match on an
+indexed text field: update if one matches, insert if none, error
+if more than one; nothing ever deleted) + editable copy as
+version 0 (protected, never deleted, delete refused with 409,
+live publication), edited versions 1–10 with rotation (saving
+the 11th deletes version 1 first), no global updates to a
+tenant's edited copy when the publisher releases a new version
+(installing a newer package version only adds a new, not-live
+version), first-install "Tenant Admin" base profile when the
+tenant has no permission sets at all, Store endpoints
+(`/api/store/...`) with Module 4 gates (`manage_store` to
+publish, `manage_apps` to install and change versions, both with
+the nobody-holds-it-yet bootstrap). Hardening found by the live
+check: the Module 4 existence checks now also filter on
+`current_setting('app.tenant_id')` in SQL, because RLS alone does
+not scope them under a superuser connection.
+Out: Modules 3, 6, 7, 8 as working features; the Data Resolver
+and Code Engine beyond their skeletons; converter + Publisher +
+App Runner. Note for merge: Module 7 App Switcher (built in
+parallel in its own copy) has its own `apps` table design, which
+conflicts with the one here — reconcile the two into this one
+registry before merging. Module 3 App Studio owns editing the app
+definition; Module 7 owns launching a published app.
+
+## Phase 5 scope — Module 6 Company Setting
+
+In: the `@tenant` system object (one `objects` row per tenant,
+`api_name="tenant"`, `is_system=true`, `is_deletable=false`; one
+record in the shared `records` table) with base fields `name`
+(auto Name field, required, indexed), `tenant_id` (text,
+required, unique, indexed; the tenant UUID as text, set by the
+platform, never changeable) and `tax_number` (text, optional);
+the name mirrors the global `tenants` table, which stays the
+source of truth and is synced on read. Custom fields through the
+normal Module 2 endpoints, readable as `@tenant.newfield`.
+Migration `005_company_setting.sql` only relaxes the `objects`
+reserved-name CHECK for system objects; the object, fields and
+record are created by the service on first use. The tenant
+object is never deletable (409). Endpoints `GET`/`PUT
+/api/company-setting` and `GET /api/company-setting/fields`;
+read is open to any signed-in user of the tenant, edit needs
+the `manage_company_setting` system permission with the
+nobody-holds-it-yet bootstrap. Changing `tenant_id` → 400,
+unknown field → 400. Out: Modules 3, 5, 7, 8 as working
+features; the Data Resolver and Code Engine beyond their
+skeletons; converter + Publisher + App Runner.
+
+## Phase 5 scope — Module 7 App Switcher (merged registry)
+
+In: unified published-app registry (`db/migrations/006_app_registry.sql`:
+`apps`, `app_settings`, `app_versions`, `app_publications`; RLS
+enabled and forced on all of them, at most one live publication per
+app enforced by a partial unique index). The registry merges Module 7
+with Module 5: `apps` keeps both keys — `slug` (unique per tenant,
+the launch address `/apps/{slug}`) and `name` (unique per tenant,
+the Store machine name) — plus `publisher_tenant_id`,
+`source_package_id`, `source_package_version` and `is_live` from
+Module 5; `landing_page` / `token_lifetime_seconds` live only in
+`app_settings`. Migration 006 runs after Module 5's `005_store.sql`
+and is order-independent (IF NOT EXISTS + ADD COLUMN IF NOT EXISTS
+with slug/name backfill). List / get / launch endpoints (`GET /api/apps`,
+`GET /api/apps/{id}`, `GET /api/apps/{id}/launch`), landing app
+(`GET /api/apps/landing`, `PUT /api/security/users/{userId}/landing-app`
+on `users.landing_app_id`), open rule (`manage_apps` opens any app;
+no `app_permissions` rows at all means open to everyone; otherwise
+the `"open"` app permission is required), landing fallback to the
+setup page when the landing app is missing, unpublished or not
+openable, 404 for apps the user may not open, React dropdown shell
+(`client/src/AppSwitcher.tsx`, redirects to the landing app only
+from `/`). The registry is the seam the Module 3 Publisher and the
+Module 5 Store installer will use to register apps and publish
+versions; launch URL is `/apps/{slug}`. On final merge, strip the
+`apps` / `app_versions` / `app_publications` definitions out of
+Module 5's `005_store.sql` (006 owns them) and make `StoreStore`
+read `landing_page` / `token_lifetime_seconds` from `app_settings`.
+Out: Modules 3, 5, 6, 8 as working features; the Data Resolver and
+Code Engine beyond their skeletons; converter + Publisher + App
+Runner (which will serve `/apps/{slug}`).
+
+How records are stored:
+
+```
+Object "Sale Item" (api_name sale_item) -> fields get fixed ids:
+  name   -> f_1 (auto-created Name field, indexed)
+  price  -> f_2 (number)
+  sku    -> f_3 (text, unique)
+records row: data = {"f_1": "First Sale", "f_2": 42.5, "f_3": "A-1"}
+record_index rows (only for indexed/unique/lookup fields):
+  (record_id, f_1, val_text "First Sale"), (record_id, f_3, val_text "A-1")
+Renaming "price" to "amount" changes fields.api_name only; the
+JSONB key f_2 never moves, so no data is rewritten.
+```
+
+## Module 8 scope — Named Credentials
+
+In: Named Credentials (`named_credentials`, `credential_secrets`,
+`credential_oauth_states`; RLS enabled and forced on all three),
+API name generated from the label and locked forever (no rename
+path), auth types `oauth2_authorization_code`,
+`oauth2_client_credentials`, `api_key`, `basic`, `bearer`,
+endpoint must be absolute HTTPS, envelope encryption with one
+data key per tenant and the master key in the key vault
+(AES-256-GCM; secrets never in `records.data` and never returned
+to the browser — secret names only, values server-side only),
+`@credential.<name>` resolution with anything after the name
+refused, usage recorded in `metadata_dependencies` (target object
+`credential`, target field = credential API name) by a direct
+store insert, delete refused with 409 while any app version uses
+the credential — old saved versions included — with the error
+listing the apps and versions, callout gateway as the only way out
+(HTTPS only, every resolved address must be public, no redirects,
+10-second cap, 1 MiB reply cap, secrets injected server-side,
+OAuth2 automatic refresh), OAuth authorization-code flow with
+PKCE S256 and single-use 10-minute state plus client-credentials
+flow, endpoints under `/api/named-credentials` (CRUD, secrets,
+usage, OAuth begin/complete, callout test), `manage_credentials`
+admin gate with the nobody-holds-it-yet bootstrap. The credential
+is a system table like tenant: non-deletable as an object.
+Out: Modules 3, 5, 6, 7 as working features; the Data Resolver and
+Code Engine beyond their skeletons; converter + Publisher + App
+Runner; Named Devices (Module 9, planned later).
+
 ## Phase 4 scope — Module 2 Object Manager
 
 In: objects and fields (`objects`, `fields`, `field_sets`,
