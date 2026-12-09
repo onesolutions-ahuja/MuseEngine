@@ -60,6 +60,39 @@ These were open questions in the plan, answered before coding:
 8. Page builder has 4 layouts: mobile, desktop, tablet and custom. If
    a layout is designed, load it; otherwise fit to the screen size.
 
+## Phase 3 scope — Module 4 Users, roles, permissions
+
+In: role tree (`roles`, `parent_role_id`; roles grant no permission
+by themselves), permission sets (one base profile per user, plus
+extra sets), object permissions (read/create/edit/delete/view all/
+modify all) and field permissions (read/edit) per set, system
+permissions (`manage_users`, `manage_roles`, `manage_apps`,
+`publish_apps`, `manage_store`, `manage_objects`,
+`manage_credentials`), app custom permissions through the same sets,
+effective-permission cache keyed by the tenant's permission version
+(Redis when configured, in-memory for local dev), data-layer
+permission checks (`PermissionService`, 403 on deny), per-user
+landing app (`users.landing_app_id`), admin endpoints under
+`/api/security` with the `manage_users` gate and the first-set
+bootstrap. No sharing rules and no sharing-rule tables: all records
+are visible for now, filters are used. Out: Modules 2, 3, 5, 6, 7, 8
+as working features; the Data Resolver and Code Engine beyond their
+skeletons; converter + Publisher + App Runner.
+
+How permissions are checked:
+
+```
+Caller (platform token) -> IPermissionService.GetEffectivePermissionsAsync
+  1. Read the tenant's permission version from permission_versions.
+  2. Look up museengine:permissions:<tenant>:<user>:v<version>.
+     A version bump from any permission change makes the old entry
+     stale at once, so edits take effect immediately.
+  3. On a miss, load the user's assigned sets and merge them:
+     base profile + extra sets, most permissive wins.
+  4. A field is readable only when object read AND field read both
+     allow it; editable only when object edit AND field edit allow it.
+```
+
 ## Phase 2 scope — Module 1 Login / Tenant (plus the start of Module 4)
 
 In: two-step login (`POST /api/login/step1`, `POST /api/login/step2`),

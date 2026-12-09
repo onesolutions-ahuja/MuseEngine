@@ -59,6 +59,61 @@ docs/architecture.md            How the plan maps to this repo, Phase 1 scope
 .github/workflows/ci.yml       Build + test on every push / pull request
 ```
 
+## Phase 3 status — Module 4 Users, roles, permissions
+
+Done in this step:
+
+- Roles: a tree (`roles`, `parent_role_id`). A role by itself grants
+  no permission; permissions come only from permission sets. Creating
+  a role with a missing parent is refused, and a cycle in the tree is
+  refused.
+- Permission sets: one set per user is marked as the base profile
+  (the profile-like base); a user may also have extra sets. Assigning
+  a second base profile to the same user is refused.
+- Object permissions (read, create, edit, delete, view all, modify
+  all) and field permissions (read, edit), per permission set, per
+  object and per field. Effective permissions are the union of the
+  base profile and every extra set — the most permissive value wins.
+  A field is readable only when the object AND the field allow read;
+  editable only when the object AND the field allow edit.
+- System permissions (`manage_users`, `manage_roles`, `manage_apps`,
+  `publish_apps`, `manage_store`, `manage_objects`,
+  `manage_credentials`) and app custom permissions, granted through
+  the same permission sets. One call,
+  `GET /api/security/me/permissions`, loads a user's platform AND
+  app permissions together, with no duplicates.
+- Effective-permission cache: the cache key includes the tenant's
+  permission version, so an edit takes effect at once. Redis when
+  configured, in-memory (per process, local development only) when
+  it is not.
+- Permission checks live in the data layer (`PermissionService`),
+  never in UI code, so a generated app cannot skip them. A denied
+  check throws and the API answers 403.
+- Per-user landing app (`users.landing_app_id`, `GET`/`PUT
+  /api/security/me/landing-app`): null means the setup page. This is
+  stored now for Module 7 (App Switcher).
+- Admin endpoints under `/api/security` need the `manage_users`
+  system permission — except for the bootstrap: until anyone in the
+  tenant holds `manage_users`, the first user may create the first
+  base profile and grant themself `manage_users`, because nobody
+  could hold the permission yet. As soon as one holder exists, that
+  path closes.
+- No sharing rules and no sharing-permission tables. All records are
+  visible for now; filters are used, and sharing rules can be added
+  later.
+- Tests: permission rules with no database (`PermissionModelTests`),
+  the service against PostgreSQL (`SecurityDbTests`: migration,
+  RLS, role tree, base + extra union, object/field denies, cache
+  invalidation on edit, landing app, cross-tenant isolation), and
+  the endpoints over real HTTP (`SecurityApiTests`).
+
+Not built yet (next phases, in plan order):
+
+- Modules 2, 3, 5, 6, 7, 8 as working features
+- The Data Resolver and Code Engine beyond their skeletons
+- The converter (Publish), Publish Worker queue, App Runner loading
+- Real key-vault and Redis wiring, blob storage, callout gateway
+
 ## Phase 2 status — Module 1 Login / Tenant (plus the start of Module 4)
 
 Done in this step:
@@ -81,8 +136,9 @@ Done in this step:
   It is a tenant table with RLS forced. `users.email_normalized` is
   unique across all tenants, so one email can never belong to two
   tenants. A user is created by inserting both a `users` row and a
-  `user_directory` row in one transaction; Module 4 (user management)
-  will own that in a later phase.
+  `user_directory` row in one transaction; Phase 3 added roles,
+  permission sets and the landing app to Module 4, but creating users
+  is still by hand — there is no user-management screen yet.
 - Login writes an `audit_log` row (`user.login`) in the tenant's scope.
 - SSO is not built yet: step 1 only ever reports `password`. When an
   SSO provider is added for a tenant it will be listed there instead.
@@ -93,9 +149,6 @@ Done in this step:
 
 Not built yet (next phases, in plan order):
 
-- Module 4 as working features: roles, permission sets, object and
-  field permissions, effective-permission cache (only the `users`
-  table exists so far)
 - Modules 2, 3, 5, 6, 7, 8 as working features
 - The Data Resolver and Code Engine beyond their skeletons
 - The converter (Publish), Publish Worker queue, App Runner loading
@@ -116,10 +169,8 @@ Done in this step:
 
 Not built yet (next phases, in plan order):
 
-- Module 4 as working features: roles, permission sets, object and
-  field permissions, effective-permission cache (only the `users`
-  table exists so far)
 - Modules 2, 3, 5, 6, 7, 8 as working features
+- The Data Resolver and Code Engine beyond their skeletons
 - The converter (Publish), Publish Worker queue, App Runner loading
 - Real key-vault and Redis wiring, blob storage, callout gateway
 

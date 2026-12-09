@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\..\Modules\Identity\Platform.Modules.Identity.csproj" />
     <ProjectReference Include="..\..\Shared\Infrastructure\Platform.Infrastructure.csproj" />
   </ItemGroup>
 

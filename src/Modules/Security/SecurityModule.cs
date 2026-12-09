@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Platform.Infrastructure.Modules;
+using Platform.Infrastructure.Redis;
 
 namespace Platform.Modules.Security;
 
@@ -9,7 +10,9 @@ namespace Platform.Modules.Security;
 /// set, extra permission sets, role tree, object and field permissions.
 /// Every object and every field has its own permission. All records are
 /// visible for now; sharing rules can be added later. Permissions are
-/// checked in the data layer, not in UI code. Phase 1: skeleton.
+/// checked in the data layer, not in UI code. The effective-permission
+/// cache key includes the tenant's permission version, so edits take
+/// effect at once; Redis when configured, in-memory for local dev.
 /// </summary>
 public sealed class SecurityModule : IModule
 {
@@ -19,7 +22,9 @@ public sealed class SecurityModule : IModule
 
     public void RegisterServices(IServiceCollection services)
     {
-        // Phase 3 will register: users, role tree, permission sets and
-        // assignments, object/field/app permissions, effective-permission cache.
+        services.AddSingleton<IPermissionStore, DbPermissionStore>();
+        services.AddSingleton<IEffectivePermissionCache>(provider =>
+            new EffectivePermissionCache(provider.GetRequiredService<IRedisCache>()));
+        services.AddSingleton<IPermissionService, PermissionService>();
     }
 }

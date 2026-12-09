@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Modules\Identity\Platform.Modules.Identity.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Security\Platform.Modules.Security.csproj" />
     <ProjectReference Include="..\..\src\Platform.Api\Platform.Api.csproj" />
     <ProjectReference Include="..\..\src\Shared\CodeEngine\Platform.CodeEngine.csproj" />
     <ProjectReference Include="..\..\src\Shared\DataResolver\Platform.DataResolver.csproj" />

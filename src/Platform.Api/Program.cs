@@ -77,11 +77,12 @@ if (signingKeyProvider.IsDevelopmentFallback)
 }
 
 app.MapLoginEndpoints();
+app.MapSecurityEndpoints();
 
 app.MapGet("/", (IReadOnlyList<IModule> registeredModules) => Results.Ok(new
 {
     platform = "MuseEngine",
-    phase = "2 — Login / Tenant",
+    phase = "3 — Users, roles, permissions",
     modules = registeredModules
         .OrderBy(m => m.ModuleNumber)
         .Select(m => new { number = m.ModuleNumber, name = m.Name }),
