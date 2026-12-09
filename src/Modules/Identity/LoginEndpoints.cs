@@ -51,6 +51,16 @@ public static class LoginEndpoints
                     statusCode: StatusCodes.Status401Unauthorized);
             }
 
+            if (result.MustChangePassword)
+            {
+                // The password was right, but it is still the temporary
+                // password: the user must change it before signing in.
+                // No token is issued.
+                return Results.Json(
+                    new { error = "Password change required. Change your password and sign in again.", mustChangePassword = true },
+                    statusCode: StatusCodes.Status401Unauthorized);
+            }
+
             return Results.Ok(new
             {
                 token = result.Token,
@@ -60,6 +70,36 @@ public static class LoginEndpoints
                 tenantId = result.TenantId,
                 userId = result.UserId,
             });
+        });
+
+        login.MapPost("/change-password", async (ChangePasswordRequest request, ILoginService loginService) =>
+        {
+            if (request is null
+                || string.IsNullOrWhiteSpace(request.Email)
+                || string.IsNullOrWhiteSpace(request.CurrentPassword)
+                || string.IsNullOrWhiteSpace(request.NewPassword))
+            {
+                return Results.BadRequest(new { error = "Email, current password and new password are required." });
+            }
+
+            bool changed;
+            try
+            {
+                changed = await loginService.ChangePasswordAsync(request.Email, request.CurrentPassword, request.NewPassword);
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+
+            if (!changed)
+            {
+                return Results.Json(
+                    new { error = "Invalid email or password." },
+                    statusCode: StatusCodes.Status401Unauthorized);
+            }
+
+            return Results.Ok(new { changed = true });
         });
 
         login.MapPost("/logout", async (HttpRequest httpRequest, ILoginService loginService) =>
@@ -116,4 +156,6 @@ public static class LoginEndpoints
     public sealed record Step1Request(string? Email);
 
     public sealed record Step2Request(string? Email, string? Password);
+
+    public sealed record ChangePasswordRequest(string? Email, string? CurrentPassword, string? NewPassword);
 }

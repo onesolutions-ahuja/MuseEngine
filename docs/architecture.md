@@ -70,6 +70,29 @@ the unified registry (see README Phase 5 status). The per-module
 sections below were written in the isolated copies before the
 merge.
 
+## Superadmin scope — platform superadmin, tenant superadmin auto-create
+
+Built after the Modules 5–8 merge (`db/migrations/009_superadmin.sql`,
+`src/Modules/Superadmin/`). Superadmin is a permission set, not a
+separate login type. Two system permissions: `superadmin` (full
+access inside the holder's own tenant, including objects and fields
+created later; implies every tenant-scoped system permission) and
+`manage_tenants` (the platform hat: tenant list/create/delete and
+tenant superadmin password reset; never implied by `superadmin`).
+Two hats, never both at once: the platform superadmin
+(`support@unesolutions.co.uk`, platform tenant) manages tenants and
+sees no tenant business data; a tenant superadmin logs in as
+`superadmin@<slug>` (for example `superadmin@meta`) and sees only
+that tenant, with the logs in that tenant. Tenant short name:
+first word of the name, lower-cased (`meta`); a clash gets a
+number (`meta2`). Platform email: `<slug>@unesolutions.co.uk`.
+Every superadmin starts on temp1234 and must change it on first
+login (step 2 refuses until changed). Deleting a tenant is a soft
+delete (status `deleted`, users disabled, data kept); the platform
+tenant can never be deleted. One-time setup:
+`POST /api/admin/bootstrap` (409 afterwards; disabled with
+`MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP=false`).
+
 ## Phase 5 scope — Module 5 App Store
 
 In: global packages (`store_packages`, `store_package_versions`,

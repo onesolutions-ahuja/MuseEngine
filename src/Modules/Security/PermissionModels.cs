@@ -59,25 +59,46 @@ public sealed record EffectivePermissions(
     IReadOnlyDictionary<Guid, IReadOnlySet<string>> AppPermissions)
 {
     public ObjectPermissions Object(string objectApiName) =>
-        Objects.TryGetValue(objectApiName, out var permissions)
-            ? permissions
-            : ObjectPermissions.Empty;
+        IsSuperadmin
+            ? new ObjectPermissions(CanRead: true, CanCreate: true, CanEdit: true, CanDelete: true, ViewAll: true, ModifyAll: true)
+            : Objects.TryGetValue(objectApiName, out var permissions)
+                ? permissions
+                : ObjectPermissions.Empty;
 
     public FieldPermissions Field(string objectApiName, string fieldApiName) =>
-        Fields.TryGetValue((objectApiName, fieldApiName), out var permissions)
-            ? permissions
-            : FieldPermissions.Empty;
+        IsSuperadmin
+            ? new FieldPermissions(CanRead: true, CanEdit: true)
+            : Fields.TryGetValue((objectApiName, fieldApiName), out var permissions)
+                ? permissions
+                : FieldPermissions.Empty;
 
-    /// <summary>Field read needs object read AND field read.</summary>
+    /// <summary>
+    /// True when the user holds the "superadmin" system permission:
+    /// full access to every object and field, including any created
+    /// later — but only inside this tenant. Row-level security still
+    /// confines every query to the holder's own tenant.
+    /// </summary>
+    public bool IsSuperadmin => SystemPermissions.Contains("superadmin");
+
+    /// <summary>Field read needs object read AND field read (a superadmin has both).</summary>
     public bool CanReadField(string objectApiName, string fieldApiName) =>
-        Object(objectApiName).CanRead && Field(objectApiName, fieldApiName).CanRead;
+        IsSuperadmin || (Object(objectApiName).CanRead && Field(objectApiName, fieldApiName).CanRead);
 
-    /// <summary>Field edit needs object edit AND field edit.</summary>
+    /// <summary>Field edit needs object edit AND field edit (a superadmin has both).</summary>
     public bool CanEditField(string objectApiName, string fieldApiName) =>
-        Object(objectApiName).CanEdit && Field(objectApiName, fieldApiName).CanEdit;
+        IsSuperadmin || (Object(objectApiName).CanEdit && Field(objectApiName, fieldApiName).CanEdit);
 
+    /// <summary>
+    /// A superadmin holds every tenant-scoped system permission
+    /// (manage_users, manage_objects, manage_apps, and so on), so a
+    /// new permission added later is covered too. The one exception
+    /// is "manage_tenants": that is the platform hat, and it must be
+    /// granted explicitly — a tenant superadmin never holds it.
+    /// </summary>
     public bool HasSystemPermission(string systemPermission) =>
-        SystemPermissions.Contains(systemPermission);
+        systemPermission == "manage_tenants"
+            ? SystemPermissions.Contains(systemPermission)
+            : SystemPermissions.Contains(systemPermission) || IsSuperadmin;
 
     public bool HasAppPermission(Guid appId, string permissionName) =>
         AppPermissions.TryGetValue(appId, out var names) && names.Contains(permissionName);

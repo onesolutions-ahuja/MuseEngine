@@ -8,6 +8,7 @@ using Platform.Modules.NamedCredentials;
 using Platform.Modules.Security;
 using Platform.Modules.Store;
 using Platform.Modules.Studio;
+using Platform.Modules.Superadmin;
 
 // MuseEngine — Platform API. One modular monolith: one ASP.NET Core host,
 // one project per module (Modules 1–8). Phase 1 built the foundations;
@@ -55,6 +56,7 @@ IModule[] modules =
     new CompanySettingModule(),
     new AppSwitcherModule(),
     new NamedCredentialsModule(),
+    new SuperadminModule(),
 ];
 foreach (var module in modules)
 {
@@ -83,11 +85,12 @@ app.MapStoreEndpoints();
 app.MapCompanySettingEndpoints();
 app.MapAppSwitcherEndpoints();
 app.MapNamedCredentialEndpoints();
+app.MapSuperadminEndpoints();
 
 app.MapGet("/", (IReadOnlyList<IModule> registeredModules) => Results.Ok(new
 {
     platform = "MuseEngine",
-    phase = "5–8 — Modules 5–8 merged",
+    phase = "Superadmin — platform superadmin, tenant superadmin auto-create",
     modules = registeredModules
         .OrderBy(m => m.ModuleNumber)
         .Select(m => new { number = m.ModuleNumber, name = m.Name }),

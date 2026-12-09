@@ -5,12 +5,16 @@ namespace Platform.Modules.Identity;
 
 /// <summary>
 /// The result of a successful login: a platform token and who it is for.
+/// <see cref="MustChangePassword"/> is true when the user still has a
+/// temporary password (temp1234): no token is issued in that case, and
+/// the caller must send the user to change the password first.
 /// </summary>
 public sealed record LoginResult(
     string Token,
     Guid TenantId,
     Guid UserId,
-    DateTimeOffset ExpiresAt);
+    DateTimeOffset ExpiresAt,
+    bool MustChangePassword = false);
 
 /// <summary>
 /// Two-step login (Module 1, from the plan). One URL for all tenants;
@@ -48,6 +52,15 @@ public interface ILoginService
     /// not be trusted for any reason.
     /// </summary>
     Task<PlatformTokenClaims?> ValidateTokenAsync(string token, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Changes a password, using the email and the current password
+    /// (no token needed, so a user with a temporary password can use
+    /// it). Returns false when the email is unknown or the current
+    /// password is wrong — exactly like a failed login, so the reply
+    /// leaks nothing. A changed password clears must_change_password.
+    /// </summary>
+    Task<bool> ChangePasswordAsync(string email, string currentPassword, string newPassword, CancellationToken cancellationToken = default);
 
     /// <summary>Logout: revokes the token so it stops working before its 4 hours run out. Returns false when the token was not valid.</summary>
     Task<bool> RevokeTokenAsync(string token, CancellationToken cancellationToken = default);
@@ -135,12 +148,13 @@ public sealed class LoginService : ILoginService
 
         string passwordHash;
         string status;
+        bool mustChangePassword;
         var tenant = new TenantContext(tenantId, userId, TenantContext.PlatformAudience);
         await using (var tenantConnection =
             await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken))
         {
             await using (var userQuery = new NpgsqlCommand(
-                "SELECT password_hash, status FROM users WHERE id = $1",
+                "SELECT password_hash, status, must_change_password FROM users WHERE id = $1",
                 tenantConnection.Connection,
                 tenantConnection.Transaction))
             {
@@ -157,6 +171,7 @@ public sealed class LoginService : ILoginService
 
                 passwordHash = userReader.GetString(0);
                 status = userReader.GetString(1);
+                mustChangePassword = userReader.GetBoolean(2);
             }
 
             // The reader must be closed before the transaction commits:
@@ -167,6 +182,17 @@ public sealed class LoginService : ILoginService
         if (status != "active" || !PasswordHasher.Verify(password, passwordHash))
         {
             return null;
+        }
+
+        if (mustChangePassword)
+        {
+            // A temporary password (temp1234) must be changed before
+            // the user may sign in: no token is issued. The caller
+            // answers with "Password change required" and the user
+            // changes it through ChangePasswordAsync, which needs no
+            // token. The flag is read here, after the password was
+            // verified, so an attacker cannot probe for it.
+            return new LoginResult("", tenantId, userId, DateTimeOffset.UtcNow, MustChangePassword: true);
         }
 
         var token = tokenService.Issue(
@@ -192,6 +218,98 @@ public sealed class LoginService : ILoginService
         await auditConnection.CommitAsync(cancellationToken);
 
         return new LoginResult(token, tenantId, userId, claims.ExpiresAt);
+    }
+
+    public async Task<bool> ChangePasswordAsync(
+        string email,
+        string currentPassword,
+        string newPassword,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(email);
+        ArgumentException.ThrowIfNullOrWhiteSpace(currentPassword);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newPassword);
+        if (newPassword.Length < PasswordHasher.MinimumLength)
+        {
+            throw new ArgumentException(
+                $"The new password must be at least {PasswordHasher.MinimumLength} characters long.",
+                nameof(newPassword));
+        }
+
+        var normalizedEmail = PasswordHasher.NormalizeEmail(email);
+
+        Guid tenantId;
+        Guid userId;
+        await using (var connection = await connectionFactory.CreateAdminConnectionAsync(cancellationToken))
+        {
+            await using var lookup = new NpgsqlCommand(
+                "SELECT tenant_id, user_id FROM user_directory WHERE email_normalized = $1",
+                connection);
+            lookup.Parameters.AddWithValue(normalizedEmail);
+            await using var lookupReader = await lookup.ExecuteReaderAsync(cancellationToken);
+            if (!await lookupReader.ReadAsync(cancellationToken))
+            {
+                PasswordHasher.Verify(currentPassword, PasswordHasher.DummyHash);
+                return false;
+            }
+
+            tenantId = lookupReader.GetGuid(0);
+            userId = lookupReader.GetGuid(1);
+        }
+
+        var tenant = new TenantContext(tenantId, userId, TenantContext.PlatformAudience);
+        await using var tenantConnection =
+            await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
+
+        string passwordHash;
+        await using (var userQuery = new NpgsqlCommand(
+            "SELECT password_hash FROM users WHERE id = $1",
+            tenantConnection.Connection,
+            tenantConnection.Transaction))
+        {
+            userQuery.Parameters.AddWithValue(userId);
+            var value = await userQuery.ExecuteScalarAsync(cancellationToken);
+            if (value is not string hash)
+            {
+                PasswordHasher.Verify(currentPassword, PasswordHasher.DummyHash);
+                return false;
+            }
+
+            passwordHash = hash;
+        }
+
+        if (!PasswordHasher.Verify(currentPassword, passwordHash))
+        {
+            return false;
+        }
+
+        if (PasswordHasher.Verify(newPassword, passwordHash))
+        {
+            throw new ArgumentException(
+                "The new password must be different from the current password.",
+                nameof(newPassword));
+        }
+
+        await using (var update = new NpgsqlCommand(
+            "UPDATE users SET password_hash = $1, must_change_password = false, updated_at = now() WHERE id = $2",
+            tenantConnection.Connection,
+            tenantConnection.Transaction))
+        {
+            update.Parameters.AddWithValue(PasswordHasher.Hash(newPassword));
+            update.Parameters.AddWithValue(userId);
+            await update.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await auditLog.WriteAsync(
+            tenantConnection,
+            userId,
+            "user.password.change",
+            "user",
+            userId.ToString(),
+            details: null,
+            cancellationToken);
+        await tenantConnection.CommitAsync(cancellationToken);
+        return true;
     }
 
     public async Task<PlatformTokenClaims?> ValidateTokenAsync(

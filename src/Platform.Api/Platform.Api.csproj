@@ -10,6 +10,7 @@
     <ProjectReference Include="..\Modules\CompanySetting\Platform.Modules.CompanySetting.csproj" />
     <ProjectReference Include="..\Modules\NamedCredentials\Platform.Modules.NamedCredentials.csproj" />
     <ProjectReference Include="..\Modules\AppSwitcher\Platform.Modules.AppSwitcher.csproj" />
+    <ProjectReference Include="..\Modules\Superadmin\Platform.Modules.Superadmin.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

@@ -86,8 +86,90 @@ state is:
   PermissionStore and StoreStore also filter by tenant id in SQL
   as a second line of defence.
 - Still not built: Module 3 App Studio (page builder, converter,
-  Publisher, App Runner), the superadmin design discussed
-  2026-12-09, Modules 9–12.
+  Publisher, App Runner), Modules 9–12.
+
+## Superadmin status — platform superadmin, tenant superadmin auto-create
+
+Built after the Modules 5–8 merge (`db/migrations/009_superadmin.sql`,
+`src/Modules/Superadmin/`). Superadmin is a permission set, not a
+separate login type. Two new system permissions (Module 4):
+
+- `superadmin` — full access to every object and field, including any
+  object or field created later, but only inside the holder's own
+  tenant. Row-level security still confines every query to that
+  tenant. It implies every tenant-scoped system permission
+  (`manage_users`, `manage_objects`, and so on).
+- `manage_tenants` — the platform hat: list, create and delete
+  tenants, and reset a tenant superadmin's password. It is never
+  implied by `superadmin`, so a tenant superadmin never holds it.
+
+Two hats, never both at once:
+
+- Platform hat: the support user, `support@unesolutions.co.uk`, in
+  the platform tenant (UNESolutions), with the "Platform Superadmin"
+  permission set. It manages the tenants list. Its token belongs to
+  the platform tenant, so it sees no tenant business data (sales,
+  customers, records).
+- Tenant hat: a tenant superadmin logs in as
+  `superadmin@<tenant short name>` — for example Meta Technologies
+  becomes `superadmin@meta` — and sees only that tenant. The logs
+  stay in that tenant, so the tenant can see what was done and by
+  whom. Never `superadmin@gmail`: that address belongs to no tenant.
+
+Tenant short name and email:
+
+- `tenants.slug` is the first word of the tenant name, lower-cased,
+  letters and digits only. It must be unique: a second tenant with
+  the same first word gets a number (`meta2` for Meta Private
+  Limited).
+- `tenants.platform_email` is the email the platform gives the
+  tenant when it has none of its own: `<slug>@unesolutions.co.uk`
+  (for example `meta@unesolutions.co.uk`). Short on purpose: the full
+  tenant name is too long to type.
+- The tenant superadmin's login email is `superadmin@<slug>` by
+  default. If the platform supplies an admin email when the tenant
+  is created (for example the platform email above), that email is
+  used as the superadmin login instead.
+
+Temporary passwords: every superadmin starts on `temp1234` and must
+change it on first login. Login step 2 refuses a user whose
+`must_change_password` flag is set (401, "Password change
+required") and issues no token, until the password is changed
+through `POST /api/login/change-password` (email + current password
++ new password, no token needed). The platform superadmin can also
+reset a tenant superadmin's password back to the temporary one.
+
+Tenants table: only the platform superadmin can create, delete or
+list tenants (`GET/POST /api/admin/tenants`,
+`GET/DELETE /api/admin/tenants/{id}`,
+`POST /api/admin/tenants/{id}/superadmin/reset-password`). A normal
+tenant gets 403 and cannot see the tenants list at all. Deleting a
+tenant is a soft delete: status becomes `deleted` and every user in
+it is disabled, so nobody can log in any more; the data is kept.
+The platform tenant itself can never be deleted.
+
+One-time setup (fresh install, no login yet):
+
+```powershell
+curl -X POST http://localhost:5000/api/admin/bootstrap
+# Creates the platform tenant and support@unesolutions.co.uk on
+# temp1234, with the Platform Superadmin permission set. A second
+# call is refused with 409. Disable it after setup with:
+# $env:MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP = "false"
+curl -X POST http://localhost:5000/api/login/change-password `
+  -H "Content-Type: application/json" `
+  -d '{"email":"support@unesolutions.co.uk","currentPassword":"temp1234","newPassword":"<a-new-password>"}'
+```
+
+Tests: `SuperadminTests.cs` (short name, permission rules, no
+database), `SuperadminDbTests.cs` (bootstrap, tenant creation,
+numbering, two hats, password reset, soft delete), and
+`SuperadminApiTests.cs` (the same over real HTTP).
+
+Not built yet: the Tenants screen in the dashboard is still a
+"Coming soon" placeholder — it can now be wired to
+`GET /api/admin/tenants`. Module 3 App Studio and Modules 9–12
+are still to come.
 
 ## Phase 5 status — Module 5 App Store
 
@@ -606,6 +688,10 @@ Done in this step:
   same answer: `Invalid email or password.`
 - Passwords are PBKDF2-SHA256 hashes (see `PasswordHasher`); a plain
   password is never stored. Passwords must be at least 8 characters.
+  Superadmins start on the temporary password `temp1234` and must
+  change it on first login: step 2 refuses them (401, "Password
+  change required") and issues no token until they change it through
+  `POST /api/login/change-password`.
 - A successful login returns a platform token (HMAC-SHA256, no JWT
   package) that lives 4 hours and carries tenant_id, user_id and
   audience `"platform"`. Logout revokes it, so it stops working before
@@ -699,9 +785,13 @@ Prerequisites:
    $env:MUSEENGINE_TOKEN_SIGNING_KEY = "a-long-random-secret-at-least-32-chars"
    ```
 
-   Login needs a user. There is no user-management screen yet
-   (Module 4), so create the first user by hand. First print a
-   password hash, then insert the user and its directory row:
+   Login needs a user. On a fresh install, use the one-time
+   platform bootstrap (see the Superadmin section above): it creates
+   the platform tenant and `support@unesolutions.co.uk`, then change
+   the temporary password and sign in. There is no user-management
+   screen yet (Module 4), so to create a user by hand instead,
+   first print a password hash, then insert the user and its
+   directory row:
 
    ```powershell
    dotnet run --project src/Platform.Api -- --hash-password "change-me-123"

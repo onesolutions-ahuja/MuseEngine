@@ -95,6 +95,12 @@ public sealed class PermissionService : IPermissionService
         "manage_users", "manage_roles", "manage_apps", "publish_apps",
         "manage_store", "manage_objects", "manage_credentials",
         "manage_company_setting",
+        // Superadmin (see EffectivePermissions): "superadmin" is full
+        // access inside the holder's own tenant, including any object
+        // or field created later. "manage_tenants" is the platform
+        // hat (tenant create/delete/list, tenant superadmin password
+        // reset) and is never implied by "superadmin".
+        "superadmin", "manage_tenants",
     };
 
     private readonly ITenantConnectionFactory connectionFactory;
@@ -189,7 +195,11 @@ public sealed class PermissionService : IPermissionService
     public async Task<IReadOnlyList<string>> FilterReadableFieldsAsync(TenantContext tenant, string objectApiName, IReadOnlyList<string> fieldApiNames, CancellationToken cancellationToken = default)
     {
         var effective = await GetEffectivePermissionsAsync(tenant, cancellationToken);
-        return fieldApiNames.Where(f => effective.CanReadField(objectApiName, f)).ToList();
+        // A superadmin can read every field, including fields created
+        // after the permission set was made.
+        return effective.IsSuperadmin
+            ? fieldApiNames.ToList()
+            : fieldApiNames.Where(f => effective.CanReadField(objectApiName, f)).ToList();
     }
 
     public async Task<bool> HasAnyPermissionSetsAsync(TenantContext tenant, CancellationToken cancellationToken = default)
