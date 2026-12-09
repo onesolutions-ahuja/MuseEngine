@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ApiError, loginStep1, loginStep2 } from '../api'
+import { Icon } from '../components/mac'
 
 // Login page at /login. Two-step login, exactly like Module 1:
 // step 1 takes the email, step 2 takes the password. A wrong email,
@@ -49,8 +50,7 @@ export default function Login({ onDone }: { onDone: () => void }) {
   return (
     <div className="login-page">
       <div className="login-card">
-        <span className="traffic"><i className="dot red" /><i className="dot amber" /><i className="dot green" /></span>
-        <h1>MuseEngine</h1>
+        <div className="login-brand"><Icon name="logo" size={22} /><strong>MuseEngine</strong></div>
         <p className="muted">Sign in to your tenant</p>
 
         {step === 1 ? (

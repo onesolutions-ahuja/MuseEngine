@@ -1,10 +1,12 @@
 // Marketing home page at /. Clean, light, macOS-style. The platform
 // itself is not public yet, so the page says Coming Soon.
+import { Icon } from '../components/mac'
+
 export default function Marketing({ onLogin }: { onLogin: () => void }) {
   const modules = [
     { n: '1', name: 'Login / Tenant', desc: 'One URL for every tenant. Your email finds your tenant.' },
     { n: '2', name: 'Object Manager', desc: 'Objects, fields and field sets, just like Salesforce. Every object gets its own API.' },
-    { n: '3', name: 'App Studio', desc: 'Drag and drop pages, write VB6-style code, save and publish. Coming soon.' },
+    { n: '3', name: 'App Studio', desc: 'Drag and drop pages, write VB6-style code, save and publish.' },
     { n: '4', name: 'Users & Permissions', desc: 'Roles, permission sets, and a separate permission for every object and field.' },
     { n: '5', name: 'App Store', desc: 'Publish globally, install in one click. Install never deletes anything.' },
     { n: '6', name: 'Company Setting', desc: 'Your company details as @tenant — name, tax number, and any field you add.' },
@@ -15,7 +17,7 @@ export default function Marketing({ onLogin }: { onLogin: () => void }) {
     <div className="marketing">
       <header className="mkt-nav">
         <div className="mkt-brand">
-          <span className="traffic"><i className="dot red" /><i className="dot amber" /><i className="dot green" /></span>
+          <span className="brand-mark"><Icon name="logo" size={18} /></span>
           <strong>MuseEngine</strong>
         </div>
         <nav>
