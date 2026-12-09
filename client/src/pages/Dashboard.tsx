@@ -156,10 +156,20 @@ export default function Dashboard({ onLogout }: { onLogout: () => void }) {
           />
         )}
         {section === 'studio' && (
-          <ComingSoon
-            title="App Studio"
-            text="Drag and drop components, nest them, set X and Y by hand, and double-click a component to write VB6-style code. Save keeps up to 10 versions; Publish turns the design into a real app and blocks broken links."
-          />
+          <div className="card">
+            <span className="pill">Module 3 — live</span>
+            <h3>App Studio</h3>
+            <p>
+              Drag and drop components, nest them, set X and Y by hand, and double-click a component to
+              write VB6-style code. Save keeps up to 10 versions (version 0 is protected); Publish turns
+              the design into a real app and blocks broken links.
+            </p>
+            <p className="row">
+              <button className="btn btn-primary" onClick={() => { window.location.href = '/studio' }}>
+                Open App Studio
+              </button>
+            </p>
+          </div>
         )}
       </main>
     </div>
@@ -214,10 +224,12 @@ function Overview({
       <div className="card">
         <h2>What is live, and what is coming soon</h2>
         <p className="small">
-          Live now: Login, Object Manager, Users &amp; Permissions. Coming soon in the merge:
-          App Store, Company Setting, App Switcher and Named Credentials. App Studio is the
-          next big build after that.
+          Live now: Login, Object Manager, Users &amp; Permissions, App Switcher and App Studio. Coming soon:
+          App Store, Company Setting and Named Credentials.
         </p>
+        <div className="row">
+          <button className="btn btn-primary btn-sm" onClick={() => { window.location.href = '/studio' }}>Open App Studio</button>
+        </div>
       </div>
     </div>
   )

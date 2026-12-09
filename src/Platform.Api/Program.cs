@@ -1,3 +1,4 @@
+using Platform.Api;
 using Platform.Infrastructure;
 using Platform.Infrastructure.Modules;
 using Platform.Modules.AppSwitcher;
@@ -64,6 +65,12 @@ foreach (var module in modules)
 }
 builder.Services.AddSingleton<IReadOnlyList<IModule>>(modules);
 
+// The in-process publisher: App Studio Publish only inserts a queued
+// job row, and this hosted service converts it and flips live —
+// inside the API, so publish works with only the API and client
+// running (no PublishWorker process needed on Vishal's PC).
+builder.Services.AddHostedService<StudioPublishService>();
+
 var app = builder.Build();
 
 // Loud warning when no token signing key is configured: the login
@@ -87,6 +94,9 @@ app.MapAppSwitcherEndpoints();
 app.MapNamedCredentialEndpoints();
 app.MapSuperadminEndpoints();
 app.MapStudioEndpoints();
+
+// Published apps, served from the published-apps folder at /apps/<slug>.
+app.MapPublishedApps(builder.Configuration);
 
 app.MapGet("/", (IReadOnlyList<IModule> registeredModules) => Results.Ok(new
 {

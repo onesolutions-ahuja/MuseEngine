@@ -45,5 +45,11 @@ public sealed class StudioModule : IModule
         // VbCodeCompiler.CompileEventHandler), so the converter itself
         // never depends on the compiler directly.
         services.AddSingleton<CSharpConverter>();
+
+        // Publish builder: design -> the published app's files (CSS,
+        // TypeScript handlers, C#, and the static runtime). The
+        // in-process publisher in Platform.Api uses this; the
+        // standalone Publish Worker builds the same bundle.
+        services.AddSingleton<StudioPublishBuilder>();
     }
 }

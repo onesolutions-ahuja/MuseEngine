@@ -9,6 +9,8 @@ export default defineConfig({
       // In local development the Platform API runs on :5000.
       '/api': 'http://localhost:5000',
       '/health': 'http://localhost:5000',
+      // Published apps are served by the Platform API at /apps/<slug>.
+      '/apps': 'http://localhost:5000',
     },
   },
 })

@@ -75,6 +75,10 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+/* A component with a diagnostic (broken link, incomplete formula, code error). */
+.cv-broken {
+  box-shadow: 0 0 0 2px #d92d20 !important;
+}
 .cv-label { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cv-placeholder { display: block; color: var(--muted); font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cv-tag { display: block; color: var(--muted); font-size: 11px; }

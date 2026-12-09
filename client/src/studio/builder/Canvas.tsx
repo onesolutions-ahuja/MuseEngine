@@ -4,8 +4,9 @@
 // page's top-level components.
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import type { ComponentType, StudioPage } from '../design-model'
+import type { ComponentType, DesignDiagnostic, StudioPage } from '../design-model'
 import { pageSize } from '../design-model'
+import { StudioPageComponents } from '../components'
 import ComponentView from './ComponentView'
 import { containerAtPoint } from './geometry'
 
@@ -14,7 +15,9 @@ interface Props {
   pages: StudioPage[]
   selectedId: string | null
   preview: boolean
+  diagnostics?: DesignDiagnostic[]
   onSelect: (id: string | null) => void
+  onDoubleClick: (id: string) => void
   onDropPalette: (type: ComponentType, x: number, y: number, parentId: string | null) => void
   onMove: (id: string, x: number, y: number) => void
   onMoveEnd: (id: string, absX: number, absY: number) => void
@@ -65,6 +68,9 @@ export default function Canvas(props: Props) {
   }
 
   const topLevel = page.components.filter((c) => c.parentId === null)
+  const brokenIds = new Set(
+    (props.diagnostics ?? []).map((d) => d.componentId).filter((id): id is string => id !== null),
+  )
 
   return (
     <div className="canvas-wrap" ref={wrapRef} onClick={() => props.onSelect(null)}>
@@ -91,24 +97,40 @@ export default function Canvas(props: Props) {
               Drag a component from the palette onto this page.
             </div>
           )}
-          {topLevel.map((comp) => (
-            <ComponentView
-              key={comp.id}
-              comp={comp}
-              components={page.components}
+          {props.preview ? (
+            <StudioPageComponents
               page={page}
-              pages={props.pages}
-              scale={scale}
+              diagnostics={props.diagnostics ?? []}
               selectedId={props.selectedId}
-              preview={props.preview}
-              canvasRef={canvasRef as RefObject<HTMLDivElement | null>}
               onSelect={(id) => props.onSelect(id)}
-              onMove={props.onMove}
-              onMoveEnd={props.onMoveEnd}
-              onResize={props.onResize}
-              onNavigate={props.onNavigate}
+              onActivate={(comp) => {
+                const target = String(comp.props.targetPage ?? '')
+                const targetPage = props.pages.find((p) => p.name === target)
+                if (targetPage) props.onNavigate(targetPage.id)
+              }}
             />
-          ))}
+          ) : (
+            topLevel.map((comp) => (
+              <ComponentView
+                key={comp.id}
+                comp={comp}
+                components={page.components}
+                page={page}
+                pages={props.pages}
+                scale={scale}
+                selectedId={props.selectedId}
+                preview={props.preview}
+                brokenIds={brokenIds}
+                canvasRef={canvasRef as RefObject<HTMLDivElement | null>}
+                onSelect={(id) => props.onSelect(id)}
+                onDoubleClick={props.onDoubleClick}
+                onMove={props.onMove}
+                onMoveEnd={props.onMoveEnd}
+                onResize={props.onResize}
+                onNavigate={props.onNavigate}
+              />
+            ))
+          )}
         </div>
       </div>
     </div>

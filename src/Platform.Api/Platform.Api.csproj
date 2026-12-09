@@ -11,6 +11,8 @@
     <ProjectReference Include="..\Modules\NamedCredentials\Platform.Modules.NamedCredentials.csproj" />
     <ProjectReference Include="..\Modules\AppSwitcher\Platform.Modules.AppSwitcher.csproj" />
     <ProjectReference Include="..\Modules\Superadmin\Platform.Modules.Superadmin.csproj" />
+    <!-- PublishWorker: the in-process publisher reuses its pipeline (validate -> write files -> build -> flip live). -->
+    <ProjectReference Include="..\PublishWorker\PublishWorker.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

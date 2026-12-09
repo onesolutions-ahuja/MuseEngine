@@ -16,8 +16,12 @@ interface Props {
   scale: number
   selectedId: string | null
   preview: boolean
+  /** Ids of components with a diagnostic: broken link or bad formula — red shadow. */
+  brokenIds?: Set<string>
   canvasRef: RefObject<HTMLDivElement | null>
   onSelect: (id: string) => void
+  /** Double-click opens the code editor for this component. */
+  onDoubleClick: (id: string) => void
   onMove: (id: string, x: number, y: number) => void
   onMoveEnd: (id: string, absX: number, absY: number) => void
   onResize: (id: string, width: number, height: number) => void
@@ -161,11 +165,13 @@ export default function ComponentView(props: Props) {
       break
   }
 
+  const broken = props.brokenIds?.has(comp.id) ?? false
   const className = [
     'cv',
     `cv-${comp.type}`,
     selected && !preview ? 'cv-selected' : '',
     preview ? 'cv-preview' : '',
+    broken ? 'cv-broken' : '',
   ]
     .filter(Boolean)
     .join(' ')
@@ -175,9 +181,18 @@ export default function ComponentView(props: Props) {
       ref={elRef}
       className={className}
       style={baseStyle}
-      title={`${info.label} — ${comp.name}`}
+      title={
+        broken
+          ? `${info.label} — ${comp.name} (broken link or incomplete formula — Publish is blocked until this is fixed)`
+          : `${info.label} — ${comp.name}`
+      }
       onPointerDown={(e) => startDrag(e, 'move')}
       onClick={handleClick}
+      onDoubleClick={(e) => {
+        if (preview) return
+        e.stopPropagation()
+        props.onDoubleClick(comp.id)
+      }}
     >
       {inner}
       {children.map((child) => (

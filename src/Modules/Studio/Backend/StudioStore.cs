@@ -43,6 +43,27 @@ public interface IStudioStore
     Task<PublishJob?> GetPublishJobAsync(TenantConnection connection, Guid tenantId, Guid jobId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PublishJob>> ListPublishJobsAsync(TenantConnection connection, Guid tenantId, Guid appId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Claims one queued publish job for the in-process publisher:
+    /// queued -&gt; running, in the same statement, so two workers can
+    /// never run the same job. Returns null when nothing is queued.
+    /// The caller must commit the connection, or the claim rolls back.
+    /// </summary>
+    Task<PublishJob?> ClaimQueuedPublishJobAsync(TenantConnection connection, Guid tenantId, CancellationToken cancellationToken = default);
+
+    /// <summary>Marks a claimed job succeeded or failed, with its error and bundle address.</summary>
+    Task UpdatePublishJobAsync(TenantConnection connection, Guid tenantId, Guid jobId, string status, string? error, string bundleUri, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Flips the database live pointer to an already-saved version:
+    /// the old live publication becomes superseded and a new live
+    /// publication points at this version, in one transaction. Only
+    /// called after the build has passed, so a version can never go
+    /// live before the build finishes. (The App Switcher lists live
+    /// apps from app_publications.)
+    /// </summary>
+    Task PublishVersionLiveAsync(TenantConnection connection, Guid tenantId, Guid appId, Guid versionId, string bundleUri, CancellationToken cancellationToken = default);
+
     // ------------------------------------------------------------ custom permissions (010)
     Task<IReadOnlyList<AppCustomPermission>> ListCustomPermissionsAsync(TenantConnection connection, Guid tenantId, Guid appId, CancellationToken cancellationToken = default);
     Task DefineCustomPermissionAsync(TenantConnection connection, Guid tenantId, Guid appId, string name, string description, CancellationToken cancellationToken = default);
@@ -347,6 +368,102 @@ public sealed class DbStudioStore : IStudioStore
             result.Add(ReadJob(reader));
         }
         return result;
+    }
+
+    public async Task<PublishJob?> ClaimQueuedPublishJobAsync(TenantConnection connection, Guid tenantId, CancellationToken cancellationToken = default)
+    {
+        // Two steps in one transaction: lock the oldest queued job
+        // (SKIP LOCKED means a second worker claiming at the same
+        // moment skips this row instead of waiting on it), then flip
+        // it to running. The row stays locked until the caller
+        // commits, so a job can never run twice.
+        Guid? jobId;
+        await using (var pick = new NpgsqlCommand(
+            """
+            SELECT id FROM studio_publish_jobs
+            WHERE tenant_id = @tenantId AND status = 'queued'
+            ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED
+            """,
+            connection.Connection, connection.Transaction))
+        {
+            pick.Parameters.AddWithValue("@tenantId", tenantId);
+            var value = await pick.ExecuteScalarAsync(cancellationToken);
+            jobId = value is Guid id ? id : null;
+        }
+
+        if (jobId is null)
+        {
+            return null;
+        }
+
+        await using var claim = new NpgsqlCommand(
+            """
+            UPDATE studio_publish_jobs SET status = 'running', started_at = now()
+            WHERE tenant_id = @tenantId AND id = @id
+            RETURNING id, app_id, version_no, version_id, status, error, bundle_uri, created_at, started_at, finished_at
+            """,
+            connection.Connection, connection.Transaction);
+        claim.Parameters.AddWithValue("@tenantId", tenantId);
+        claim.Parameters.AddWithValue("@id", jobId.Value);
+        await using var reader = await claim.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken) ? ReadJob(reader) : null;
+    }
+
+    public async Task UpdatePublishJobAsync(TenantConnection connection, Guid tenantId, Guid jobId, string status, string? error, string bundleUri, CancellationToken cancellationToken = default)
+    {
+        if (status is not ("succeeded" or "failed"))
+        {
+            throw new ArgumentException("A finished publish job is succeeded or failed.", nameof(status));
+        }
+
+        await using var command = new NpgsqlCommand(
+            """
+            UPDATE studio_publish_jobs
+            SET status = @status, error = @error, bundle_uri = @bundleUri, finished_at = now()
+            WHERE tenant_id = @tenantId AND id = @id
+            """,
+            connection.Connection, connection.Transaction);
+        command.Parameters.AddWithValue("@status", status);
+        command.Parameters.AddWithValue("@error", error ?? (object)DBNull.Value);
+        command.Parameters.AddWithValue("@bundleUri", bundleUri);
+        command.Parameters.AddWithValue("@tenantId", tenantId);
+        command.Parameters.AddWithValue("@id", jobId);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public async Task PublishVersionLiveAsync(TenantConnection connection, Guid tenantId, Guid appId, Guid versionId, string bundleUri, CancellationToken cancellationToken = default)
+    {
+        // Same live flip as the App Switcher seam, but for a version
+        // that already exists (Studio saved it): supersede the old live
+        // publication, insert the new live one, mark the app live.
+        // The partial unique index allows at most one live publication
+        // per app, so this cannot leave two versions live.
+        await using var supersede = new NpgsqlCommand(
+            "UPDATE app_publications SET is_live = false, status = 'superseded' WHERE tenant_id = @tenantId AND app_id = @appId AND is_live",
+            connection.Connection, connection.Transaction);
+        supersede.Parameters.AddWithValue("@tenantId", tenantId);
+        supersede.Parameters.AddWithValue("@appId", appId);
+        await supersede.ExecuteNonQueryAsync(cancellationToken);
+
+        await using var publication = new NpgsqlCommand(
+            """
+            INSERT INTO app_publications (tenant_id, id, app_id, version_id, bundle_uri, status, is_live)
+            VALUES (@tenantId, @id, @appId, @versionId, @bundleUri, 'live', true)
+            """,
+            connection.Connection, connection.Transaction);
+        publication.Parameters.AddWithValue("@tenantId", tenantId);
+        publication.Parameters.AddWithValue("@id", Guid.NewGuid());
+        publication.Parameters.AddWithValue("@appId", appId);
+        publication.Parameters.AddWithValue("@versionId", versionId);
+        publication.Parameters.AddWithValue("@bundleUri", bundleUri);
+        await publication.ExecuteNonQueryAsync(cancellationToken);
+
+        await using var markLive = new NpgsqlCommand(
+            "UPDATE apps SET is_live = true, updated_at = now() WHERE tenant_id = @tenantId AND id = @appId",
+            connection.Connection, connection.Transaction);
+        markLive.Parameters.AddWithValue("@tenantId", tenantId);
+        markLive.Parameters.AddWithValue("@appId", appId);
+        await markLive.ExecuteNonQueryAsync(cancellationToken);
     }
 
     // ------------------------------------------------------------ custom permissions

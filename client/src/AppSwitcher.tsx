@@ -26,7 +26,7 @@ type LandingReply = {
 
 // Module 7 — App Switcher. A single dropdown of the tenant's
 // published apps; choosing one opens it at /apps/<slug> (served by
-// the App Runner in a later phase). After login, the user lands
+// the Platform API from the published-apps folder). After login, the user lands
 // directly on their landing app when one is set and openable, and
 // on this setup page otherwise.
 //

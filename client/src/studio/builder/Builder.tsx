@@ -1,11 +1,26 @@
 // App Studio builder shell: palette + pages on the left, the canvas
-// in the middle, the property panel on the right. All state lives in
-// memory using the frozen design-model types — no API calls. Save and
-// Publish are owned by other Module 3 agents; this builder only
-// designs. See MERGE-NOTES.md for the save/publish endpoint shape.
-import { useMemo, useState } from 'react'
-import type { ComponentStyle, ComponentType, Layout, StudioApp, StudioComponent } from '../design-model'
+// in the middle, the property panel on the right. The design lives in
+// the parent (AppStudio) when `app` is passed in — every edit calls
+// onAppChange, so Save/Publish in the parent always see the latest
+// design. Without `app` it keeps its own in-memory design, as before.
+//
+// Double-click a component to write its VB6-style code (CodeEditorPanel).
+// A component with a diagnostic (broken link, incomplete formula, code
+// error) gets a red shadow, on the canvas and in preview. Preview renders
+// through the existing StudioRenderer, not a second renderer.
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  ComponentEvents,
+  ComponentStyle,
+  ComponentType,
+  DesignDiagnostic,
+  Layout,
+  StudioApp,
+  StudioComponent,
+} from '../design-model'
 import { createEmptyApp, createEmptyComponent, createEmptyPage, pageSize } from '../design-model'
+import { compileStudioCode } from '../../api'
+import { CodeEditorPanel } from '../editor/CodeEditorPanel'
 import Canvas from './Canvas'
 import PagesPanel from './PagesPanel'
 import PropertyPanel from './PropertyPanel'
@@ -15,13 +30,52 @@ import './builder.css'
 
 interface Props {
   initialApp?: StudioApp
+  /** Controlled design from the parent. When set, edits call onAppChange. */
+  app?: StudioApp
+  onAppChange?: (app: StudioApp) => void
+  /** Diagnostics from the last Save (and from compile). Broken components get a red shadow. */
+  diagnostics?: DesignDiagnostic[]
+  /** Server id of the app being edited, for the compile call. */
+  appId?: string
+  /** Compile diagnostics, so the parent can show code errors on the canvas too. */
+  onCodeDiagnostics?: (diagnostics: DesignDiagnostic[]) => void
+  onSave?: () => void
+  onPublish?: () => void
+  saving?: boolean
+  publishing?: boolean
+  /** One-line status under the buttons, e.g. "Saved as version 3". */
+  saveStatus?: string
 }
 
-export default function Builder({ initialApp }: Props) {
-  const [app, setApp] = useState<StudioApp>(() => initialApp ?? createEmptyApp('My App'))
+export default function Builder(props: Props) {
+  const controlled = props.app !== undefined
+  const [localApp, setLocalApp] = useState<StudioApp>(() => props.initialApp ?? createEmptyApp('My App'))
+  const app = controlled ? props.app! : localApp
+
+  function setApp(updater: (a: StudioApp) => StudioApp) {
+    if (controlled) {
+      props.onAppChange?.(updater(app))
+    } else {
+      setLocalApp(updater)
+    }
+  }
+
   const [activePageId, setActivePageId] = useState<string>(app.pages[0].id)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [preview, setPreview] = useState(false)
+  const [codeComponentId, setCodeComponentId] = useState<string | null>(null)
+  const [codeDiagnostics, setCodeDiagnostics] = useState<DesignDiagnostic[]>([])
+  const codeDiagnosticsRef = useRef<DesignDiagnostic[]>([])
+
+  // A different app loaded: show its landing page, clear the selection.
+  useEffect(() => {
+    const landing = app.pages.find((p) => p.isLandingPage) ?? app.pages[0]
+    setActivePageId(landing.id)
+    setSelectedId(null)
+    setCodeComponentId(null)
+    setPreview(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [app.id])
 
   const page = useMemo(
     () => app.pages.find((p) => p.id === activePageId) ?? app.pages[0],
@@ -31,7 +85,54 @@ export default function Builder({ initialApp }: Props) {
     () => page.components.find((c) => c.id === selectedId) ?? null,
     [page, selectedId],
   )
+  const codeComponent = useMemo(
+    () =>
+      codeComponentId
+        ? (app.pages.flatMap((p) => p.components).find((c) => c.id === codeComponentId) ?? null)
+        : null,
+    [app, codeComponentId],
+  )
 
+  // Server compile, debounced: when the open component's code changes,
+  // ask POST /api/studio/compile for each event that has code. It never
+  // blocks Save — the result just shows in red in the panel (and, via
+  // onCodeDiagnostics, on the canvas).
+  const codeEventsJson = codeComponent ? JSON.stringify(codeComponent.events) : ''
+  useEffect(() => {
+    if (!codeComponent) {
+      setCodeDiagnostics([])
+      codeDiagnosticsRef.current = []
+      return
+    }
+    const componentId = codeComponent.id
+    const events = JSON.parse(codeEventsJson) as Record<string, string>
+    const timer = setTimeout(() => {
+      void (async () => {
+        const all: DesignDiagnostic[] = []
+        for (const [event, code] of Object.entries(events)) {
+          if (!code || !code.trim()) continue
+          try {
+            const result = await compileStudioCode(props.appId ?? 'new', componentId, event, code)
+            all.push(...result.diagnostics)
+          } catch {
+            // The editor's local checks still run; a failed compile call
+            // is not a reason to block anything.
+          }
+        }
+        setCodeDiagnostics(all)
+        const prev = codeDiagnosticsRef.current
+        const changed =
+          all.length !== prev.length ||
+          all.some((d, i) => d.message !== prev[i]?.message || d.code !== prev[i]?.code)
+        if (changed) {
+          codeDiagnosticsRef.current = all
+          props.onCodeDiagnostics?.(all)
+        }
+      })()
+    }, 700)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codeEventsJson, codeComponent?.id])
   function updatePage(pageId: string, fn: (p: typeof page) => typeof page) {
     setApp((a) => ({ ...a, pages: a.pages.map((p) => (p.id === pageId ? fn(p) : p)) }))
   }
@@ -81,6 +182,7 @@ export default function Builder({ initialApp }: Props) {
     }
     updatePage(page.id, (p) => ({ ...p, components: p.components.filter((c) => !doomed.has(c.id)) }))
     setSelectedId(null)
+    if (codeComponentId === id) setCodeComponentId(null)
   }
 
   function handleMoveEnd(id: string, absX: number, absY: number) {
@@ -144,6 +246,15 @@ export default function Builder({ initialApp }: Props) {
     addComponent(type, 40 + (n % 5) * 24, 40 + (n % 5) * 24, null)
   }
 
+  function openCode(id: string) {
+    setSelectedId(id)
+    setCodeComponentId(id)
+  }
+
+  function handleCodeEventsChange(componentId: string, events: ComponentEvents) {
+    updateComponent(componentId, { events })
+  }
+
   return (
     <div className="studio">
       <div className="studio-top">
@@ -158,18 +269,37 @@ export default function Builder({ initialApp }: Props) {
           {app.pages.length} page{app.pages.length === 1 ? '' : 's'} · {page.components.length} components on this page
         </span>
         <span className="studio-actions">
-          <button
-            className="btn"
-            aria-pressed={preview}
-            onClick={() => {
-              setPreview((v) => !v)
-              setSelectedId(null)
-            }}
-          >
+          <button className="btn" aria-pressed={preview} onClick={() => { setPreview((v) => !v); setSelectedId(null) }}>
             {preview ? 'Back to editing' : 'Preview'}
           </button>
+          {props.onSave && (
+            <button className="btn btn-primary" onClick={props.onSave} disabled={props.saving}>
+              {props.saving ? 'Saving…' : 'Save'}
+            </button>
+          )}
+          {props.onPublish && (
+            <button className="btn" onClick={props.onPublish} disabled={props.publishing}>
+              {props.publishing ? 'Publishing…' : 'Publish'}
+            </button>
+          )}
         </span>
       </div>
+      {props.saveStatus && <p className="small muted" aria-live="polite">{props.saveStatus}</p>}
+      {(props.diagnostics ?? []).length > 0 && (
+        <div className="card" role="alert">
+          <h2>{(props.diagnostics ?? []).length} problem{(props.diagnostics ?? []).length === 1 ? '' : 's'} in this design</h2>
+          <p className="small muted">Save still saves. Publish is blocked until these are fixed.</p>
+          <ul className="list">
+            {(props.diagnostics ?? []).map((d, i) => (
+              <li key={i}>
+                <strong>{d.kind === 'broken-link' ? 'Broken link' : d.kind === 'incomplete-formula' ? 'Formula' : 'Error'}</strong>
+                {' — '}
+                {d.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="studio-main">
         <div className="studio-left">
@@ -187,7 +317,7 @@ export default function Builder({ initialApp }: Props) {
           />
           <aside className="panel palette">
             <h2>Components</h2>
-            <p className="hint">Drag onto the canvas, or click to add.</p>
+            <p className="hint">Drag onto the canvas, or click to add. Double-click a component to write its code.</p>
             {PALETTE.map((item) => (
               <div
                 key={item.type}
@@ -214,7 +344,9 @@ export default function Builder({ initialApp }: Props) {
           pages={app.pages}
           selectedId={selectedId}
           preview={preview}
+          diagnostics={props.diagnostics ?? []}
           onSelect={setSelectedId}
+          onDoubleClick={openCode}
           onDropPalette={addComponent}
           onMove={(id, x, y) => updateComponent(id, { x, y })}
           onMoveEnd={handleMoveEnd}
@@ -235,10 +367,27 @@ export default function Builder({ initialApp }: Props) {
         />
       </div>
 
+      {codeComponent && (
+        <div className="panel">
+          <div className="row" style={{ justifyContent: 'space-between' }}>
+            <span className="small muted">Double-click a component to write its code. Code is saved with the app version.</span>
+            <button className="btn btn-ghost btn-sm" onClick={() => setCodeComponentId(null)}>Close code</button>
+          </div>
+          <CodeEditorPanel
+            app={app}
+            component={codeComponent}
+            diagnostics={codeDiagnostics}
+            onEventsChange={handleCodeEventsChange}
+          />
+        </div>
+      )}
+
       <p className="studio-foot hint">
-        Design only — nothing is saved yet. Save (max 10 versions, version 0 protected) and Publish are wired at
-        merge time; see MERGE-NOTES.md.
+        Save keeps up to 10 versions (version 0 is protected and can never be deleted). Publish turns the design
+        into a real app and blocks broken links. Broken components show a red shadow.
       </p>
+      {/* Keep the builder's own PropertyPanel: it edits X/Y, style, props, bindings and per-event code.
+          The duplicate client/src/studio/property-panel/ panel was removed — it is not used anywhere. */}
     </div>
   )
 }
