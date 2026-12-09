@@ -18,6 +18,7 @@ public interface IPermissionStore
     Task<IReadOnlyList<Guid>> GetAssignedPermissionSetIdsAsync(TenantConnection connection, Guid userId, CancellationToken cancellationToken = default);
     Task<bool> HasAnyPermissionSetsAsync(TenantConnection connection, CancellationToken cancellationToken = default);
     Task<bool> HasAnyManageUsersHolderAsync(TenantConnection connection, CancellationToken cancellationToken = default);
+    Task<bool> HasAnySystemPermissionHolderAsync(TenantConnection connection, string systemPermission, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PermissionSet>> GetPermissionSetsAsync(TenantConnection connection, IReadOnlyList<Guid> permissionSetIds, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<string, ObjectPermissions>> GetObjectPermissionsAsync(TenantConnection connection, IReadOnlyList<Guid> permissionSetIds, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<(string, string), FieldPermissions>> GetFieldPermissionsAsync(TenantConnection connection, IReadOnlyList<Guid> permissionSetIds, CancellationToken cancellationToken = default);
@@ -72,6 +73,30 @@ public sealed class DbPermissionStore : IPermissionStore
         await using var command = new NpgsqlCommand(
             "SELECT EXISTS (SELECT 1 FROM permission_sets)",
             connection.Connection, connection.Transaction);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is bool exists && exists;
+    }
+
+    /// <summary>
+    /// True when any assigned user holds the named system permission
+    /// in this tenant. Used by modules whose admin gate needs its own
+    /// bootstrap, e.g. manage_objects for the Object Manager.
+    /// </summary>
+    public async Task<bool> HasAnySystemPermissionHolderAsync(TenantConnection connection, string systemPermission, CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM permission_set_assignments a
+                JOIN system_permissions s
+                  ON s.tenant_id = a.tenant_id
+                 AND s.permission_set_id = a.permission_set_id
+                 AND s.system_permission = @permission
+                 AND s.granted)
+            """,
+            connection.Connection, connection.Transaction);
+        command.Parameters.AddWithValue("permission", systemPermission);
         var value = await command.ExecuteScalarAsync(cancellationToken);
         return value is bool exists && exists;
     }

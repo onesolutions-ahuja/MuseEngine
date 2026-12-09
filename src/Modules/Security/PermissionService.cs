@@ -63,6 +63,7 @@ public interface IPermissionService
     Task<IReadOnlyList<Role>> GetRolesAsync(TenantContext tenant, CancellationToken cancellationToken = default);
     Task<bool> HasAnyPermissionSetsAsync(TenantContext tenant, CancellationToken cancellationToken = default);
     Task<bool> HasAnyManageUsersHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default);
+    Task<bool> HasAnyManageObjectsHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default);
     Task<Guid> CreateRoleAsync(TenantContext tenant, Guid? parentRoleId, string name, string description, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Role>> GetRoleAncestorsAsync(TenantContext tenant, Guid roleId, CancellationToken cancellationToken = default);
     Task<Guid> CreatePermissionSetAsync(TenantContext tenant, string name, string description, bool isBaseProfile, CancellationToken cancellationToken = default);
@@ -191,6 +192,21 @@ public sealed class PermissionService : IPermissionService
     {
         await using var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
         var exists = await store.HasAnyManageUsersHolderAsync(connection, cancellationToken);
+        await connection.CommitAsync(cancellationToken);
+        return exists;
+    }
+
+    /// <summary>
+    /// True when any assigned user holds the manage_objects system
+    /// permission in this tenant. Used as the bootstrap for the
+    /// Object Manager admin gate: while nobody holds it yet, any
+    /// signed-in user may manage objects so the first admin can be
+    /// set up; once someone holds it, only holders may.
+    /// </summary>
+    public async Task<bool> HasAnyManageObjectsHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
+        var exists = await store.HasAnySystemPermissionHolderAsync(connection, "manage_objects", cancellationToken);
         await connection.CommitAsync(cancellationToken);
         return exists;
     }

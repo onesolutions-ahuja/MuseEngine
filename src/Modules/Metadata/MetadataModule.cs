@@ -8,7 +8,10 @@ namespace Platform.Modules.Metadata;
 /// Same as Salesforce: field types, field sets, every object and field
 /// has its own API name, auto-created from the label and then locked.
 /// A field cannot be deleted and its API name cannot be changed while
-/// any app uses it — not even an old saved version. Phase 1: skeleton.
+/// any app uses it — not even an old saved version. Custom object data
+/// lives in one shared records table, values in JSONB keyed by a fixed
+/// field id (f_17), with a typed index table for searchable, unique
+/// and lookup fields.
 /// </summary>
 public sealed class MetadataModule : IModule
 {
@@ -18,7 +21,7 @@ public sealed class MetadataModule : IModule
 
     public void RegisterServices(IServiceCollection services)
     {
-        // Phase 4 will register: object/field metadata, API name generation,
-        // the metadata_dependencies check that blocks unsafe deletes.
+        services.AddSingleton<IMetadataStore, DbMetadataStore>();
+        services.AddSingleton<IMetadataService, MetadataService>();
     }
 }

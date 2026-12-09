@@ -59,6 +59,72 @@ docs/architecture.md            How the plan maps to this repo, Phase 1 scope
 .github/workflows/ci.yml       Build + test on every push / pull request
 ```
 
+## Phase 4 status — Module 2 Object Manager
+
+Done in this step:
+
+- Objects and fields (`db/migrations/004_metadata.sql`): `objects`,
+  `fields`, `field_sets`, `field_set_members`, a shared `records`
+  table (hash-partitioned by `tenant_id`, 4 partitions), a typed
+  index table `record_index`, and `metadata_dependencies`. RLS is
+  enabled and forced on every new table, so tenant isolation holds
+  even for the table owner.
+- API name from the label on create (Sale Item → `sale_item`),
+  unique per tenant, and locked once anything uses the field. Field
+  types: text, textarea, email, phone, url, number, currency,
+  percent, date, datetime, boolean, picklist, lookup, secret.
+  Fields carry required, unique, indexed, `lookup_object_id`,
+  picklist values and `is_secret`.
+- Record values live in JSONB keyed by a fixed field id
+  (`f_17`, never by API name), so renaming a field never rewrites
+  data. Searchable, unique and lookup fields also get a typed row
+  in `record_index` (`val_text`, `val_number`, `val_date`,
+  `val_bool`, `val_lookup_id`); unique fields are enforced by a
+  partial unique index that only applies where `is_unique` is set,
+  so ordinary indexed fields still allow duplicates.
+- Safety rule: deleting a field or editing its API name is refused
+  with 409 when any app version, field set or formula uses it — old
+  saved versions count, not just the live one. The error lists the
+  apps and versions that use it, so the user can remove the
+  reference first. The Name field of an object and system objects
+  cannot be deleted. `metadata_dependencies` records every use.
+- Reserved names: `tenant` and `credential` can never be used as
+  object API names; `@tenant` and `@credential.` stay reserved.
+- Every object gets a REST API automatically:
+  `GET/POST /api/objects/{apiName}/records`,
+  `GET/PUT/DELETE /api/objects/{apiName}/records/{id}`, with
+  paging, filtering and sorting on indexed fields only (a filter on
+  a plain field is refused with 400). Empty lists return
+  `"total": 0` and an empty `items` array.
+- Permissions are enforced in the data layer with the Module 4
+  checks: object read/create/edit/delete and field read/edit.
+  Secret fields are stored but never returned in a read. No
+  sharing rules — all records are visible for now, filters are
+  used. Object/field/field-set management needs the
+  `manage_objects` system permission; bootstrap: while nobody in
+  the tenant holds `manage_objects` yet, any signed-in user may
+  manage objects, so the first admin can be set up. As soon as
+  someone holds it, only holders may.
+- Tests: API-name rules with no database (`MetadataTests`), the
+  service against PostgreSQL (`MetadataDbTests`: migration, RLS,
+  API names, records, unique/lookup, delete/rename blocked, field
+  sets, permission denial, filtered list), and the endpoints over
+  real HTTP (`MetadataApiTests`). `dotnet test` still does not run
+  in the small VM (vstest cannot connect to the test host), so the
+  same checks were verified with a live HTTP test against local
+  PostgreSQL instead: 15/15 checks passed (create object/fields,
+  reserved name refused, record create/read, duplicate unique
+  blocked, filtered list, delete/rename blocked with the using app
+  named, delete of an unused field). CI on GitHub is the real test
+  check.
+
+Not built yet (next phases, in plan order):
+
+- Modules 3, 5, 6, 7, 8 as working features
+- The Data Resolver and Code Engine beyond their skeletons
+- The converter (Publish), Publish Worker queue, App Runner loading
+- Real key-vault and Redis wiring, blob storage, callout gateway
+
 ## Phase 3 status — Module 4 Users, roles, permissions
 
 Done in this step:
@@ -109,7 +175,7 @@ Done in this step:
 
 Not built yet (next phases, in plan order):
 
-- Modules 2, 3, 5, 6, 7, 8 as working features
+- Modules 3, 5, 6, 7, 8 as working features
 - The Data Resolver and Code Engine beyond their skeletons
 - The converter (Publish), Publish Worker queue, App Runner loading
 - Real key-vault and Redis wiring, blob storage, callout gateway

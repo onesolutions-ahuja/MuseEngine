@@ -60,6 +60,45 @@ These were open questions in the plan, answered before coding:
 8. Page builder has 4 layouts: mobile, desktop, tablet and custom. If
    a layout is designed, load it; otherwise fit to the screen size.
 
+## Phase 4 scope — Module 2 Object Manager
+
+In: objects and fields (`objects`, `fields`, `field_sets`,
+`field_set_members`, shared `records` table hash-partitioned by
+`tenant_id` into 4 partitions, typed index table `record_index`,
+`metadata_dependencies`; RLS enabled and forced on all of them),
+API name generated from the label and locked once used, field
+types (text, textarea, email, phone, url, number, currency,
+percent, date, datetime, boolean, picklist, lookup, secret) with
+required / unique / indexed / `lookup_object_id` / picklist values /
+`is_secret`, record values in JSONB keyed by fixed field id
+(`f_17`, never by API name), unique fields enforced by a partial
+unique index on `record_index` (only where `is_unique`), delete or
+API-name rename refused with 409 when any app version uses the
+field — old saved versions included — with the error listing the
+apps and versions, reserved object names `tenant` and `credential`,
+auto REST API per object (`/api/objects/{apiName}/records`, paging
+plus filter/sort on indexed fields only), Module 4 permission
+checks in the data layer (object read/create/edit/delete, field
+read/edit; secret fields never returned), `manage_objects` admin
+gate with the nobody-holds-it-yet bootstrap. No sharing rules.
+Out: Modules 3, 5, 6, 7, 8 as working features; the Data Resolver
+and Code Engine beyond their skeletons; converter + Publisher +
+App Runner.
+
+How records are stored:
+
+```
+Object "Sale Item" (api_name sale_item) -> fields get fixed ids:
+  name   -> f_1 (auto-created Name field, indexed)
+  price  -> f_2 (number)
+  sku    -> f_3 (text, unique)
+records row: data = {"f_1": "First Sale", "f_2": 42.5, "f_3": "A-1"}
+record_index rows (only for indexed/unique/lookup fields):
+  (record_id, f_1, val_text "First Sale"), (record_id, f_3, val_text "A-1")
+Renaming "price" to "amount" changes fields.api_name only; the
+JSONB key f_2 never moves, so no data is rewritten.
+```
+
 ## Phase 3 scope — Module 4 Users, roles, permissions
 
 In: role tree (`roles`, `parent_role_id`; roles grant no permission
@@ -75,7 +114,7 @@ permission checks (`PermissionService`, 403 on deny), per-user
 landing app (`users.landing_app_id`), admin endpoints under
 `/api/security` with the `manage_users` gate and the first-set
 bootstrap. No sharing rules and no sharing-rule tables: all records
-are visible for now, filters are used. Out: Modules 2, 3, 5, 6, 7, 8
+are visible for now, filters are used. Out: Modules 3, 5, 6, 7, 8
 as working features; the Data Resolver and Code Engine beyond their
 skeletons; converter + Publisher + App Runner.
 
