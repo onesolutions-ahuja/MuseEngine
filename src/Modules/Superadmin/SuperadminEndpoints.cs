@@ -13,10 +13,12 @@ namespace Platform.Modules.Superadmin;
 /// <list type="bullet">
 /// <item>POST /api/admin/bootstrap — one-time platform setup (no
 /// login yet on a fresh install). Creates the platform tenant and
-/// the support user on the temporary password. Refuses with 409
-/// once a platform superadmin exists. Disabled entirely when the
+/// the support user on a freshly generated temporary password,
+/// returned once in the response. Refuses with 409 once a platform
+/// superadmin exists. Disabled by default: it only runs when the
 /// MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP environment variable is
-/// "false".</item>
+/// "true". Leave it unset (or anything else) on any machine with
+/// real data.</item>
 /// <item>GET /api/admin/tenants — every tenant.</item>
 /// <item>POST /api/admin/tenants — create a tenant; auto-creates its
 /// tenant superadmin and its platform email.</item>
@@ -41,9 +43,12 @@ public static class SuperadminEndpoints
 
         admin.MapPost("/bootstrap", async (ISuperadminService superadmin) =>
         {
-            if (string.Equals(
+            // Off by default: bootstrap only runs when explicitly
+            // enabled. An unset variable, "false", or anything other
+            // than "true" all mean disabled.
+            if (!string.Equals(
                     Environment.GetEnvironmentVariable("MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP"),
-                    "false",
+                    "true",
                     StringComparison.OrdinalIgnoreCase))
             {
                 return Results.Json(

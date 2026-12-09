@@ -16,9 +16,10 @@ namespace Platform.Modules.Store;
 /// <para/>
 /// Publish Global and unlist need the <c>manage_store</c> system
 /// permission; install and saving or deleting app versions need
-/// <c>manage_apps</c>. Both use the Module 4 bootstrap: until anyone
-/// in the tenant holds the permission, any signed-in user may do it,
-/// so the first admin can be set up. Listing packages and apps needs
+/// <c>manage_apps</c>. Both use the Module 4 first-admin bootstrap:
+/// until anyone in the tenant holds the permission, only the tenant
+/// superadmin may do it, so the first admin can be set up. Any other
+/// signed-in user is refused. Listing packages and apps needs
 /// only a valid token.
 /// </summary>
 public static class StoreEndpoints

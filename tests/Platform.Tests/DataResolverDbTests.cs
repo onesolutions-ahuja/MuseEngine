@@ -95,8 +95,10 @@ public sealed class DataResolverDbTests : IAsyncLifetime
             await tenant.ExecuteNonQueryAsync();
         }
 
+        // The test user is the tenant superadmin, so the first-admin
+        // bootstrap applies to the credential gate.
         await using (var user = new NpgsqlCommand(
-            "INSERT INTO users (tenant_id, id, email, password_hash, status) VALUES ($1, $2, $3, $4, 'active')",
+            "INSERT INTO users (tenant_id, id, email, password_hash, status, is_tenant_superadmin) VALUES ($1, $2, $3, $4, 'active', true)",
             admin))
         {
             user.Parameters.AddWithValue(tenantId);
@@ -149,7 +151,7 @@ public sealed class DataResolverDbTests : IAsyncLifetime
 
     private TenantContext Context => new(tenantId, userId, TenantContext.PlatformAudience);
 
-    private IDataResolver Resolver() => new DataResolver(
+    private IDataResolver Resolver() => new global::Platform.DataResolver.DataResolver(
         new TenantConnectionFactory(AppConnectionString),
         new DbMetadataStore(),
         Permissions());
@@ -320,6 +322,78 @@ public sealed class DataResolverDbTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ResolveMany_ThreePathsOnSameObject_ReturnsAllValues()
+    {
+        var (saleId, itemId) = await SeedSaleWithItemAsync();
+        await using var admin = await OpenAdminConnectionAsync();
+        await using var insert = new NpgsqlCommand(
+            "INSERT INTO named_credentials (tenant_id, api_name, label, auth_type, endpoint_url) VALUES ($1, 'uber', 'Uber', 'api_key', 'https://api.uber.com')",
+            admin);
+        insert.Parameters.AddWithValue(tenantId);
+        await insert.ExecuteNonQueryAsync();
+        var resolver = Resolver();
+
+        // One call for a whole page: two fields on the sale, one
+        // through the lookup, plus the tenant name from the single
+        // tenant row — and the credential descriptor from its one
+        // small query. The values are the same as resolving each
+        // path on its own.
+        await CompanySetting().GetTenantAsync(Context);
+        var values = await resolver.ResolveManyAsync(Context,
+            ["@sale.total", "@sale.item.categoryname", "@sale.item", "@tenant.name", "@credential.uber"],
+            saleId);
+
+        Assert.Equal(12.5m, Convert.ToDecimal(values["@sale.total"]!));
+        Assert.Equal("Beverages", values["@sale.item.categoryname"]);
+        Assert.Equal(itemId, values["@sale.item"]);
+        Assert.Equal("DataResolver Test Tenant", values["@tenant.name"]);
+        Assert.IsType<ResolvedCredential>(values["@credential.uber"]);
+    }
+
+    [Fact]
+    public async Task ResolveMany_MissingRecord_ResolvesToNull()
+    {
+        var (saleId, _) = await SeedSaleWithItemAsync();
+        await Metadata().DeleteRecordAsync(Context, "sale", saleId);
+        var resolver = Resolver();
+
+        var values = await resolver.ResolveManyAsync(Context, ["@sale.total", "@sale.item.categoryname"], saleId);
+
+        Assert.Null(values["@sale.total"]);
+        Assert.Null(values["@sale.item.categoryname"]);
+    }
+
+    [Fact]
+    public async Task ResolveCredentialField_ReadsDescriptorField_AndRefusesSecrets()
+    {
+        await using var admin = await OpenAdminConnectionAsync();
+        await using var insert = new NpgsqlCommand(
+            "INSERT INTO named_credentials (tenant_id, api_name, label, auth_type, endpoint_url) VALUES ($1, 'uber', 'Uber', 'api_key', 'https://api.uber.com')",
+            admin);
+        insert.Parameters.AddWithValue(tenantId);
+        await insert.ExecuteNonQueryAsync();
+        var resolver = Resolver();
+
+        // A credential acts as a read-only system object: its
+        // descriptor fields read like @tenant.name.
+        Assert.Equal("Uber", await resolver.ResolveValueAsync(Context, "@credential.uber.label"));
+        Assert.Equal("api_key", await resolver.ResolveValueAsync(Context, "@credential.uber.auth_type"));
+        Assert.Equal("https://api.uber.com", await resolver.ResolveValueAsync(Context, "@credential.uber.endpoint_url"));
+        Assert.Equal("uber", await resolver.ResolveValueAsync(Context, "@credential.uber.api_name"));
+
+        var checkedField = await resolver.CheckPathAsync(Context, "@credential.uber.label");
+        Assert.True(checkedField.IsCredential);
+
+        // Secrets and OAuth settings are never a readable field.
+        await Assert.ThrowsAsync<DataResolverException>(() =>
+            resolver.ResolveValueAsync(Context, "@credential.uber.client_secret"));
+        await Assert.ThrowsAsync<DataResolverException>(() =>
+            resolver.ResolveValueAsync(Context, "@credential.uber.api_key"));
+        await Assert.ThrowsAsync<DataResolverException>(() =>
+            resolver.CheckPathAsync(Context, "@credential.uber.client_secret"));
+    }
+
+    [Fact]
     public async Task ResolveCredential_ReturnsDescriptor_AndCheckPath_Works()
     {
         await using var admin = await OpenAdminConnectionAsync();
@@ -341,6 +415,36 @@ public sealed class DataResolverDbTests : IAsyncLifetime
 
         await Assert.ThrowsAsync<DataResolverException>(() =>
             resolver.ResolveCredentialAsync(Context, "@credential.nope"));
+    }
+
+    [Fact]
+    public async Task ResolveCredential_OrdinaryUserDeniedWhileNobodyHoldsIt()
+    {
+        await using var admin = await OpenAdminConnectionAsync();
+        await using var insert = new NpgsqlCommand(
+            "INSERT INTO named_credentials (tenant_id, api_name, label, auth_type, endpoint_url) VALUES ($1, 'uber', 'Uber', 'api_key', 'https://api.uber.com')",
+            admin);
+        insert.Parameters.AddWithValue(tenantId);
+        await insert.ExecuteNonQueryAsync();
+
+        // An ordinary user in the same tenant, with nobody holding
+        // manage_credentials: the credential gate is for the tenant
+        // superadmin only, so they are refused.
+        var ordinaryUserId = Guid.NewGuid();
+        await using (var user = new NpgsqlCommand(
+            "INSERT INTO users (tenant_id, id, email, password_hash, status) VALUES ($1, $2, $3, $4, 'active')",
+            admin))
+        {
+            user.Parameters.AddWithValue(tenantId);
+            user.Parameters.AddWithValue(ordinaryUserId);
+            user.Parameters.AddWithValue("resolver-ordinary@example.com");
+            user.Parameters.AddWithValue(PasswordHasher.Hash("correct-password-1"));
+            await user.ExecuteNonQueryAsync();
+        }
+        var ordinaryContext = new TenantContext(tenantId, ordinaryUserId, TenantContext.PlatformAudience);
+
+        await Assert.ThrowsAsync<PermissionDeniedException>(() =>
+            Resolver().ResolveCredentialAsync(ordinaryContext, "@credential.uber"));
     }
 
     [Fact]

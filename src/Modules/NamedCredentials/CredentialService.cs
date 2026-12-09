@@ -27,9 +27,10 @@ namespace Platform.Modules.NamedCredentials;
 /// - The endpoint URL must be absolute HTTPS. Callouts go through
 ///   the gateway only, never from the browser.
 /// - Managing credentials needs the manage_credentials system
-///   permission. The endpoints apply that gate (with the bootstrap:
-///   while nobody holds it yet, the first user may manage them);
-///   this service assumes the caller already passed it.
+///   permission. The endpoints apply that gate (with the first-admin
+///   bootstrap: while nobody holds it yet, only the tenant
+///   superadmin may manage them); this service assumes the caller
+///   already passed it.
 /// </summary>
 public interface ICredentialService
 {

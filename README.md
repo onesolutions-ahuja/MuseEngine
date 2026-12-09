@@ -80,9 +80,10 @@ state is:
   two-step login page, /dashboard is the macOS-style admin area.
   The API stays at /api.
 - WARNING: tenant isolation rests on RLS, and a PostgreSQL
-  superuser bypasses RLS entirely, even when forced. The local
-  scripts default to the postgres user, so never run the API as
-  postgres with real tenant data — use a limited app role.
+  superuser bypasses RLS entirely, even when forced. The API now
+  refuses to start as a superuser (see the startup guard in
+  `StartupChecksHostedService`): the app must run as the limited
+  app login `museengine_app` — see "Database logins" below.
   PermissionStore and StoreStore also filter by tenant id in SQL
   as a second line of defence.
 - Still not built: Module 3 App Studio (page builder, converter,
@@ -131,13 +132,17 @@ Tenant short name and email:
   is created (for example the platform email above), that email is
   used as the superadmin login instead.
 
-Temporary passwords: every superadmin starts on `temp1234` and must
-change it on first login. Login step 2 refuses a user whose
+Temporary passwords: every superadmin starts on a freshly generated
+temporary password (16 random letters and digits, a different one
+per user — there is no shared default). It is returned once, when
+the user is created or their password is reset, and must be changed
+on first login. Login step 2 refuses a user whose
 `must_change_password` flag is set (401, "Password change
 required") and issues no token, until the password is changed
 through `POST /api/login/change-password` (email + current password
 + new password, no token needed). The platform superadmin can also
-reset a tenant superadmin's password back to the temporary one.
+reset a tenant superadmin's password: with no new password given, a
+fresh random temporary password is generated and returned once.
 
 Tenants table: only the platform superadmin can create, delete or
 list tenants (`GET/POST /api/admin/tenants`,
@@ -148,17 +153,21 @@ tenant is a soft delete: status becomes `deleted` and every user in
 it is disabled, so nobody can log in any more; the data is kept.
 The platform tenant itself can never be deleted.
 
-One-time setup (fresh install, no login yet):
+One-time setup (fresh install, no login yet). Bootstrap is disabled
+by default: it only runs when `MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP`
+is `true`. Enable it for the one setup call, then unset it:
 
 ```powershell
+$env:MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP = "true"
 curl -X POST http://localhost:5000/api/admin/bootstrap
-# Creates the platform tenant and support@unesolutions.co.uk on
-# temp1234, with the Platform Superadmin permission set. A second
-# call is refused with 409. Disable it after setup with:
-# $env:MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP = "false"
+# Creates the platform tenant and support@unesolutions.co.uk on a
+# freshly generated temporary password, returned once as
+# "temporaryPassword" in the reply. A second call is refused with
+# 409. Unset the flag when setup is done:
+# $env:MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP = $null
 curl -X POST http://localhost:5000/api/login/change-password `
   -H "Content-Type: application/json" `
-  -d '{"email":"support@unesolutions.co.uk","currentPassword":"temp1234","newPassword":"<a-new-password>"}'
+  -d '{"email":"support@unesolutions.co.uk","currentPassword":"<temporaryPassword-from-bootstrap>","newPassword":"<a-new-password>"}'
 ```
 
 Tests: `SuperadminTests.cs` (short name, permission rules, no
@@ -186,8 +195,8 @@ Done in this step:
 - Tenant apps (`apps`, `app_versions`, `app_publications` in the
   same migration): RLS is enabled and forced, and the Store data
   layer also passes the tenant id explicitly on every read and
-  write, so tenant isolation holds even when the API runs as the
-  postgres superuser (which bypasses RLS). One live publication
+  write, as defence in depth — the API now refuses to start as a
+  database superuser (which bypasses RLS). One live publication
   per app, enforced by a partial unique index. This is the app
   registry Module 3 App Studio and Module 7 App Switcher will
   share: Module 3 owns editing the app definition, Module 7 owns
@@ -381,13 +390,13 @@ Done in this step:
   not caused by it): tenant isolation rests on RLS, and a
   PostgreSQL superuser bypasses RLS entirely, even when it is
   forced. Running the API as `postgres` (as `scripts/run-local.sh`
-  does for local dev) made `GET /api/apps` list another tenant's
-  app and made its get/launch answer 200 instead of 404. Run the
-  API as the limited app role and it behaves correctly (other
-  tenant's app: 404). Before any real tenant data exists, the API
-  must refuse a superuser connection (or every query must also
-  filter `tenant_id` explicitly) — do not ship it running as
-  `postgres`.
+  did for local dev) made `GET /api/apps` list another tenant's
+  app and made its get/launch answer 200 instead of 404. This is
+  fixed: the API now refuses to start as a superuser
+  (`StartupChecksHostedService`), and the scripts and connection
+  strings use the limited app login `museengine_app` — see
+  "Database logins" below. Run the API as the limited app role and
+  it behaves correctly (other tenant's app: 404).
 - The switcher itself: `GET /api/apps` lists the published apps the
   signed-in user may open for that tenant, `GET /api/apps/{id}` and
   `GET /api/apps/{id}/launch` return the launch target
@@ -688,9 +697,10 @@ Done in this step:
   same answer: `Invalid email or password.`
 - Passwords are PBKDF2-SHA256 hashes (see `PasswordHasher`); a plain
   password is never stored. Passwords must be at least 8 characters.
-  Superadmins start on the temporary password `temp1234` and must
-  change it on first login: step 2 refuses them (401, "Password
-  change required") and issues no token until they change it through
+  Superadmins start on a freshly generated temporary password (16
+  random letters and digits, different per user) and must change it
+  on first login: step 2 refuses them (401, "Password change
+  required") and issues no token until they change it through
   `POST /api/login/change-password`.
 - A successful login returns a platform token (HMAC-SHA256, no JWT
   package) that lives 4 hours and carries tenant_id, user_id and
@@ -747,9 +757,52 @@ Prerequisites:
 - .NET 10 SDK — https://dotnet.microsoft.com/download
 - Node.js 24 — https://nodejs.org
 - PostgreSQL 16, running locally, with a database called `museengine`
-  and a user `postgres` (change the connection string if yours differs)
 - Redis, running locally on port 6379 (optional in Phase 1 — the API
   starts without it, caching is off until Redis is configured)
+
+## Database logins
+
+Two logins, never `postgres` and never a superuser for the app:
+
+- `museengine_app` — the app login. It only gets grants on the
+  app's tables, never owns them, and must never be given `SUPERUSER`
+  or `BYPASSRLS`. The API refuses to start as a superuser
+  (`StartupChecksHostedService` checks `pg_roles` at startup),
+  because a superuser bypasses row-level security and tenant
+  isolation would be off.
+- `museengine_migrations` — the migration login. It owns the schema
+  and runs the migrations. Nothing else uses it.
+
+Create them once, as `postgres` (or your DBA), with real passwords —
+never put a real password in the repo; the connection strings in
+`appsettings.json` and the run scripts carry `<set-a-password>`
+placeholders, and the `DATABASE_URL` /
+`MUSEENGINE_MIGRATION_DATABASE_URL` environment variables override
+them:
+
+```sql
+CREATE ROLE museengine_app LOGIN PASSWORD '<app-password>';
+CREATE ROLE museengine_migrations LOGIN PASSWORD '<migration-password>';
+-- The migration login owns the schema; the app login only gets
+-- grants on the tables it needs (migrations create the tables, so
+-- grant after the first migrate, or grant on the schema):
+GRANT USAGE, CREATE ON SCHEMA public TO museengine_migrations;
+ALTER DATABASE museengine OWNER TO museengine_migrations;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO museengine_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO museengine_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE museengine_migrations IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO museengine_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE museengine_migrations IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO museengine_app;
+```
+
+Migrations read their connection string from
+`MUSEENGINE_MIGRATION_DATABASE_URL` first, then
+`ConnectionStrings:MuseEngineMigrations`. In Development only, when
+neither is set, the app connection string is used as a fallback;
+outside Development a missing migration connection string fails
+with a clear message instead of silently running migrations as the
+app login.
 
 1. Clone the repo and go into it:
 
@@ -758,14 +811,14 @@ Prerequisites:
    cd MuseEngine
    ```
 
-2. Apply the database migrations:
+2. Apply the database migrations (as the migration login):
 
    ```powershell
-   $env:DATABASE_URL = "Host=localhost;Port=5432;Database=museengine;Username=postgres;Password=postgres"
+   $env:MUSEENGINE_MIGRATION_DATABASE_URL = "Host=localhost;Port=5432;Database=museengine;Username=museengine_migrations;Password=<migration-password>"
    dotnet run --project src/Platform.Api -- --migrate
    ```
 
-   Or with psql: `psql "$env:DATABASE_URL" -f db/migrations/001_initial.sql`
+   Or with psql: `psql "$env:MUSEENGINE_MIGRATION_DATABASE_URL" -f db/migrations/001_initial.sql`
 
 3. Run the Platform API (http://localhost:5000):
 

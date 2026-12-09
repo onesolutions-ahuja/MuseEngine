@@ -55,6 +55,7 @@ public sealed class AppSwitcherApiTests : IClassFixture<WebApplicationFactory<Pr
     {
         Environment.SetEnvironmentVariable("DATABASE_URL", AppConnectionString);
         Environment.SetEnvironmentVariable("MUSEENGINE_TOKEN_SIGNING_KEY", TestSigningKey);
+        Environment.SetEnvironmentVariable("MUSEENGINE_KEY_VAULT_KEY", "test-key-vault-key-that-is-long-enough-123456");
         this.factory = factory;
         client = factory.CreateClient();
     }
@@ -96,7 +97,9 @@ public sealed class AppSwitcherApiTests : IClassFixture<WebApplicationFactory<Pr
         tenantId = Guid.NewGuid();
         userId = Guid.NewGuid();
         otherUserId = Guid.NewGuid();
-        await CreateUserAsync(admin, tenantId, userId, "switcher-api@example.com");
+        // The first user is the tenant superadmin, so the first-admin
+        // bootstrap applies to them; the second user is ordinary.
+        await CreateUserAsync(admin, tenantId, userId, "switcher-api@example.com", isTenantSuperadmin: true);
         await CreateUserAsync(admin, tenantId, otherUserId, "switcher-api-other@example.com");
 
         token = await LoginAsync("switcher-api@example.com");
@@ -194,8 +197,8 @@ public sealed class AppSwitcherApiTests : IClassFixture<WebApplicationFactory<Pr
     [Fact]
     public async Task LandingApp_SetByAdmin_ReturnsApp()
     {
-        // Bootstrap is open (nobody holds manage_users yet), so the
-        // first user may set another user's landing app.
+        // Bootstrap is open for the tenant superadmin (nobody holds
+        // manage_users yet), so they may set another user's landing app.
         var put = Authenticated(HttpMethod.Put, $"/api/security/users/{otherUserId}/landing-app", token);
         put.Content = JsonContent.Create(new { landingAppId = appId });
         using var saved = await client.SendAsync(put);
@@ -260,7 +263,7 @@ public sealed class AppSwitcherApiTests : IClassFixture<WebApplicationFactory<Pr
         Assert.Contains("\"landingPage\":\"Orders\"", body);
     }
 
-    private async Task CreateUserAsync(NpgsqlConnection admin, Guid tenant, Guid id, string email)
+    private async Task CreateUserAsync(NpgsqlConnection admin, Guid tenant, Guid id, string email, bool isTenantSuperadmin = false)
     {
         await using (var tenantRow = new NpgsqlCommand(
             "INSERT INTO tenants (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", admin))
@@ -271,13 +274,14 @@ public sealed class AppSwitcherApiTests : IClassFixture<WebApplicationFactory<Pr
         }
 
         await using (var user = new NpgsqlCommand(
-            "INSERT INTO users (tenant_id, id, email, password_hash, status) VALUES ($1, $2, $3, $4, 'active')",
+            "INSERT INTO users (tenant_id, id, email, password_hash, status, is_tenant_superadmin) VALUES ($1, $2, $3, $4, 'active', $5)",
             admin))
         {
             user.Parameters.AddWithValue(tenant);
             user.Parameters.AddWithValue(id);
             user.Parameters.AddWithValue(email);
             user.Parameters.AddWithValue(PasswordHasher.Hash("correct-password-1"));
+            user.Parameters.AddWithValue(isTenantSuperadmin);
             await user.ExecuteNonQueryAsync();
         }
 

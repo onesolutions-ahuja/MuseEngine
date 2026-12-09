@@ -1,4 +1,4 @@
-using PublishWorker;
+using Platform.Modules.Studio;
 
 namespace Platform.Tests;
 
@@ -6,13 +6,10 @@ namespace Platform.Tests;
 /// The publish runner: validate -> write files -> build -> flip live.
 /// The live pointer moves ONLY after the build finishes, and Publish
 /// blocks broken links and incomplete formulas.
-/// NOTE: these tests need a ProjectReference from Platform.Tests to
-/// PublishWorker (see MERGE-NOTES.md) — the reference is merge wiring,
-/// not a code change.
 /// </summary>
 public sealed class PublishRunnerTests
 {
-    private static PublishJob Job(
+    private static PublishBundleJob Job(
         int version = 1,
         IReadOnlyList<PublishDiagnostic>? diagnostics = null,
         int? tokenLifetimeHours = 24) => new(

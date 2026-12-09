@@ -19,6 +19,7 @@ public interface IPermissionStore
     Task<bool> HasAnyPermissionSetsAsync(TenantConnection connection, CancellationToken cancellationToken = default);
     Task<bool> HasAnyManageUsersHolderAsync(TenantConnection connection, CancellationToken cancellationToken = default);
     Task<bool> HasAnySystemPermissionHolderAsync(TenantConnection connection, string systemPermission, CancellationToken cancellationToken = default);
+    Task<bool> IsTenantSuperadminAsync(TenantConnection connection, Guid userId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PermissionSet>> GetPermissionSetsAsync(TenantConnection connection, IReadOnlyList<Guid> permissionSetIds, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<string, ObjectPermissions>> GetObjectPermissionsAsync(TenantConnection connection, IReadOnlyList<Guid> permissionSetIds, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<(string, string), FieldPermissions>> GetFieldPermissionsAsync(TenantConnection connection, IReadOnlyList<Guid> permissionSetIds, CancellationToken cancellationToken = default);
@@ -44,12 +45,12 @@ public interface IPermissionStore
 /// PostgreSQL implementation of <see cref="IPermissionStore"/>.
 /// Tenant scoping comes from the caller passing a tenant-scoped
 /// connection (RLS), AND from an explicit tenant filter in the
-/// existence checks below: local dev runs the API as the postgres
-/// superuser, and a superuser bypasses RLS, so an unfiltered EXISTS
-/// would see another tenant's permission sets and wrongly refuse a
-/// first-time admin bootstrap. The filter reads the same
+/// existence checks below: the filter reads the same
 /// app.tenant_id setting RLS uses, so it agrees with RLS and costs
-/// nothing when RLS is active.
+/// nothing when RLS is active. It stays as defence in depth now the
+/// API refuses to start as a database superuser (a superuser would
+/// bypass RLS), because a query must never silently see another
+/// tenant's rows if RLS is ever off.
 /// </summary>
 public sealed class DbPermissionStore : IPermissionStore
 {
@@ -85,8 +86,10 @@ public sealed class DbPermissionStore : IPermissionStore
 
     /// <summary>
     /// True when any assigned user holds the named system permission
-    /// in this tenant. Used by modules whose admin gate needs its own
-    /// bootstrap, e.g. manage_objects for the Object Manager.
+    /// in this tenant. Admin gates use it together with
+    /// <see cref="IsTenantSuperadminAsync"/>: while nobody holds the
+    /// permission yet, only the tenant superadmin may use it; once
+    /// someone holds it, only holders may.
     /// </summary>
     public async Task<bool> HasAnySystemPermissionHolderAsync(TenantConnection connection, string systemPermission, CancellationToken cancellationToken = default)
     {
@@ -123,6 +126,22 @@ public sealed class DbPermissionStore : IPermissionStore
                WHERE a.tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
             """,
             connection.Connection, connection.Transaction);
+        var value = await command.ExecuteScalarAsync(cancellationToken);
+        return value is bool exists && exists;
+    }
+
+    /// <summary>
+    /// True when this user is their tenant's superadmin
+    /// (users.is_tenant_superadmin). The tenant superadmin is
+    /// auto-created with the tenant, so the first-admin bootstrap can
+    /// be limited to them instead of any signed-in user.
+    /// </summary>
+    public async Task<bool> IsTenantSuperadminAsync(TenantConnection connection, Guid userId, CancellationToken cancellationToken = default)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM users WHERE tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid AND id = $1 AND is_tenant_superadmin)",
+            connection.Connection, connection.Transaction);
+        command.Parameters.AddWithValue(userId);
         var value = await command.ExecuteScalarAsync(cancellationToken);
         return value is bool exists && exists;
     }

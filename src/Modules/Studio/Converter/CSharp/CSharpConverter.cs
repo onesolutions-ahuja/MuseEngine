@@ -199,6 +199,7 @@ public sealed class CSharpConverter
         output.AppendLine($"// Page '{page.Name}' ({page.Layout} layout).");
         output.AppendLine("// ---------------------------------------------------------------------------");
         output.AppendLine("using System.Collections.Generic;");
+        output.AppendLine("using System.Globalization;");
         output.AppendLine("using GeneratedApp.Components;");
         output.AppendLine();
         output.AppendLine("namespace GeneratedApp.Pages;");
@@ -379,6 +380,7 @@ public sealed class CSharpConverter
         output.AppendLine($"// Component '{component.Name}' ({component.Type}) on page '{page.Name}'.");
         output.AppendLine("// ---------------------------------------------------------------------------");
         output.AppendLine("using System;");
+        output.AppendLine("using System.Globalization;");
         output.AppendLine("using GeneratedApp.Pages;");
         output.AppendLine();
         output.AppendLine("namespace GeneratedApp.Components;");

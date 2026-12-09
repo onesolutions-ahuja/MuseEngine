@@ -152,7 +152,7 @@ public sealed class CssConverterTests
             X: 4, Y: 4, Width: 100, Height: 20, Style: new StudioStyle());
 
         var css = new CssConverter()
-            .ConvertPage(Page("Home", StudioLayout.Desktop, components: container, pay, label), "Till App")
+            .ConvertPage(Page("Home", StudioLayout.Desktop, components: new[] { container, pay, label }), "Till App")
             .Contents;
 
         Assert.Contains(".cmp-panel {", css);
@@ -201,7 +201,7 @@ public sealed class CssConverterTests
     {
         var css = new CssConverter()
             .ConvertPage(
-                Page("Home", StudioLayout.Desktop, components: Button("b1", "Pay"), Button("b2", "Pay")),
+                Page("Home", StudioLayout.Desktop, components: new[] { Button("b1", "Pay"), Button("b2", "Pay") }),
                 "Till App")
             .Contents;
 

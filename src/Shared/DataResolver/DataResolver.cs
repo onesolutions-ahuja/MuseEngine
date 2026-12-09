@@ -53,7 +53,25 @@ public sealed record ResolvedCredential(
     string ApiName,
     string Label,
     string AuthType,
-    string EndpointUrl);
+    string EndpointUrl)
+{
+    /// <summary>
+    /// The readable descriptor fields, by field name: a credential
+    /// acts as a read-only system object, so @credential.uber.label
+    /// reads like @tenant.name. Anything else — a secret, an OAuth
+    /// setting, a name that is not a field — is not readable and
+    /// returns null, so the caller refuses it instead of guessing.
+    /// </summary>
+    public string? FieldValue(string fieldApiName) =>
+        fieldApiName.ToLowerInvariant() switch
+        {
+            "api_name" => ApiName,
+            "label" => Label,
+            "auth_type" => AuthType,
+            "endpoint_url" => EndpointUrl,
+            _ => null,
+        };
+}
 
 /// <summary>One SQL parameter for a query the resolver built. Values are data, never SQL text.</summary>
 public sealed record SqlParameter(string Name, object? Value);
@@ -74,6 +92,20 @@ public interface IDataResolver
     /// A missing or deleted record resolves to null, not an error.
     /// </summary>
     Task<object?> ResolveValueAsync(TenantContext tenant, string rawPath, Guid? recordId = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Resolves many @ paths for one page, in as few queries as
+    /// possible: record paths are grouped by their root object and
+    /// each object's records are fetched with a single query (an IN
+    /// clause over the record ids, one column per path); @tenant
+    /// fields come from the single tenant row, fetched once; all
+    /// @credential descriptors come from one small query. recordId is
+    /// the page's root record, shared by the record paths (it is not
+    /// needed for @tenant or @credential paths). A missing record
+    /// resolves its paths to null, not an error. The result is keyed
+    /// by the raw path, exactly as passed in.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, object?>> ResolveManyAsync(TenantContext tenant, IReadOnlyList<string> paths, Guid? recordId = null, CancellationToken cancellationToken = default);
 
     /// <summary>Builds the list query for a path: root-object records with the resolved leaf projected as "value". The caller runs it.</summary>
     Task<BuiltQuery> BuildListQueryAsync(TenantContext tenant, string rawPath, int limit = 20, int offset = 0, CancellationToken cancellationToken = default);
@@ -97,7 +129,10 @@ public interface IDataResolver
 ///   @tenant.name are reserved.
 /// - @credential: a Named Credential (Module 8), called by its API id,
 ///   e.g. @credential.uber. Only the non-secret descriptor is ever
-///   returned; settings and secrets are server-side only.
+///   returned; settings and secrets are server-side only. A credential
+///   acts as a read-only system object, like @tenant: one descriptor
+///   field may be read, e.g. @credential.uber.label — anything else
+///   is refused, never read.
 /// - anything else: a custom object from the Object Manager (Module 2).
 ///
 /// This project does NOT reference the NamedCredentials module: that
@@ -148,7 +183,7 @@ public sealed class DataResolver : IDataResolver
 
         if (string.Equals(path.Root, CredentialRoot, StringComparison.OrdinalIgnoreCase))
         {
-            return await ResolveCredentialAsync(tenant, rawPath, cancellationToken);
+            return await ResolveCredentialValueAsync(tenant, rawPath, cancellationToken);
         }
 
         await using var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
@@ -174,6 +209,111 @@ public sealed class DataResolver : IDataResolver
         var value = await ExecuteScalarAsync(connection, query, cancellationToken);
         await connection.CommitAsync(cancellationToken);
         return value;
+    }
+
+    public async Task<IReadOnlyDictionary<string, object?>> ResolveManyAsync(TenantContext tenant, IReadOnlyList<string> paths, Guid? recordId = null, CancellationToken cancellationToken = default)
+    {
+        var result = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (paths.Count == 0)
+        {
+            return result;
+        }
+
+        var parsed = paths.Select(p => (Raw: p, Parsed: AtPathParser.Parse(p))).ToList();
+        var credentialPaths = parsed
+            .Where(p => string.Equals(p.Parsed.Root, CredentialRoot, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var recordPaths = parsed
+            .Where(p => !string.Equals(p.Parsed.Root, CredentialRoot, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        await using var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
+
+        // @credential: one small query for every descriptor the batch
+        // names, then each path reads its descriptor — or one of its
+        // readable fields — from memory, never one query per path.
+        if (credentialPaths.Count > 0)
+        {
+            await RequireCredentialPermissionAsync(tenant, cancellationToken);
+            var names = credentialPaths
+                .Select(p => p.Parsed.Hops.Count > 0 ? p.Parsed.Hops[0] : null)
+                .Where(n => n is not null)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(n => n!)
+                .ToList();
+            if (credentialPaths.Any(p => p.Parsed.Hops.Count == 0))
+            {
+                throw new DataResolverException(
+                    "A credential path names no credential. Use @credential.<name>, for example @credential.uber.");
+            }
+            var descriptors = await GetCredentialsAsync(connection, names, cancellationToken);
+            foreach (var (raw, path) in credentialPaths)
+            {
+                if (!descriptors.TryGetValue(path.Hops[0], out var descriptor))
+                {
+                    throw new DataResolverException(
+                        $"Named Credential '{path.Hops[0]}' was not found in this tenant. Check the name in Named Credentials.");
+                }
+                result[raw] = CredentialValue(descriptor, path);
+            }
+        }
+
+        // Record paths: walk each one (metadata + permissions), then
+        // group by root object. One query per object, one column per
+        // path, one row per record — never one query per path.
+        var walked = new List<(string Raw, ResolvedPath Resolved)>();
+        foreach (var (raw, path) in recordPaths)
+        {
+            walked.Add((raw, await WalkAsync(connection, tenant, path, cancellationToken)));
+        }
+
+        Guid? tenantRecordId = null;
+        foreach (var group in walked.GroupBy(w => w.Resolved.RootObject!.Id))
+        {
+            var items = group.ToList();
+            var first = items[0].Resolved;
+            Guid groupRecordId;
+            if (first.IsTenant)
+            {
+                // @tenant has exactly one record per tenant; it is
+                // fetched once and shared by every @tenant path.
+                tenantRecordId ??= await GetTenantRecordIdAsync(connection, first.RootObject!, cancellationToken);
+                groupRecordId = tenantRecordId.Value;
+            }
+            else if (recordId.HasValue)
+            {
+                groupRecordId = recordId.Value;
+            }
+            else
+            {
+                throw new DataResolverException(
+                    $"Data path '{items[0].Raw}' needs a record to read from. Pass the record id of the '{first.Parsed.Root}' record.");
+            }
+
+            var query = DataResolverSql.BuildMultiValueSql(
+                items.Select(i => i.Resolved).ToList(), tenant.TenantId, [groupRecordId]);
+            var values = await ExecuteMultiAsync(connection, query, items.Count, cancellationToken);
+            if (values is null)
+            {
+                // A missing or deleted record resolves every path in
+                // the group to null, not an error — the same as the
+                // single-value resolve.
+                foreach (var (raw, _) in items)
+                {
+                    result[raw] = null;
+                }
+            }
+            else
+            {
+                for (var i = 0; i < items.Count; i++)
+                {
+                    result[items[i].Raw] = values[i];
+                }
+            }
+        }
+
+        await connection.CommitAsync(cancellationToken);
+        return result;
     }
 
     public async Task<BuiltQuery> BuildListQueryAsync(TenantContext tenant, string rawPath, int limit = 20, int offset = 0, CancellationToken cancellationToken = default)
@@ -216,7 +356,7 @@ public sealed class DataResolver : IDataResolver
         if (path.Hops.Count > 1)
         {
             throw new DataResolverException(
-                $"Data path '{rawPath}' has more parts after the credential name. Credential settings and secrets are server-side only and can never be read from a page — call the credential from VB6-style code instead.");
+                $"Data path '{rawPath}' has more parts after the credential name. This method returns the descriptor only — read one field with @credential.{path.Hops[0]}.<field>, for example @credential.{path.Hops[0]}.label, or call the credential from VB6-style code instead.");
         }
 
         await RequireCredentialPermissionAsync(tenant, cancellationToken);
@@ -225,6 +365,58 @@ public sealed class DataResolver : IDataResolver
         var credential = await GetCredentialAsync(connection, path.Hops[0], cancellationToken);
         await connection.CommitAsync(cancellationToken);
         return credential;
+    }
+
+    /// <summary>
+    /// The credential value for a page: the descriptor for
+    /// @credential.&lt;name&gt;, or one readable descriptor field for
+    /// @credential.&lt;name&gt;.&lt;field&gt; — a credential acts as a
+    /// read-only system object, like @tenant. Secrets and OAuth
+    /// settings are never a field here: asking for one is an error,
+    /// not a null, so a page can never silently read a secret.
+    /// </summary>
+    private async Task<object?> ResolveCredentialValueAsync(TenantContext tenant, string rawPath, CancellationToken cancellationToken)
+    {
+        var path = AtPathParser.Parse(rawPath);
+        if (!string.Equals(path.Root, CredentialRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DataResolverException(
+                $"Data path '{rawPath}' is not a credential path. Use @credential.<name>, for example @credential.uber.");
+        }
+
+        await RequireCredentialPermissionAsync(tenant, cancellationToken);
+
+        await using var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
+        var credential = await GetCredentialAsync(connection, path.Hops.Count > 0 ? path.Hops[0] : "", cancellationToken);
+        await connection.CommitAsync(cancellationToken);
+        return CredentialValue(credential, path);
+    }
+
+    /// <summary>
+    /// Turns a credential descriptor into the value a path asks for:
+    /// the descriptor itself, or one of its readable fields. A field
+    /// that is not readable — a secret, an OAuth setting, or a name
+    /// that is not a field — is refused with an error, never read.
+    /// </summary>
+    private static object? CredentialValue(ResolvedCredential credential, AtPath path)
+    {
+        if (path.Hops.Count == 0)
+        {
+            throw new DataResolverException(
+                $"Data path '{path.Raw}' names no credential. Use @credential.<name>, for example @credential.uber.");
+        }
+        if (path.Hops.Count == 1)
+        {
+            return credential;
+        }
+        if (path.Hops.Count > 2)
+        {
+            throw new DataResolverException(
+                $"Data path '{path.Raw}' has more parts after the credential field. Credential settings and secrets are server-side only and can never be read from a page — call the credential from VB6-style code instead.");
+        }
+        return credential.FieldValue(path.Hops[1])
+            ?? throw new DataResolverException(
+                $"Field '{path.Hops[1]}' of Named Credential '{credential.ApiName}' cannot be read from a page. Only the descriptor fields can be read (api_name, label, auth_type, endpoint_url) — secrets and OAuth settings are server-side only.");
     }
 
     // ------------------------------------------------------------ walk
@@ -248,14 +440,28 @@ public sealed class DataResolver : IDataResolver
                 throw new DataResolverException(
                     $"Data path '{path.Raw}' names no credential. Use @credential.<name>, for example @credential.uber.");
             }
-            if (path.Hops.Count > 1)
+            if (path.Hops.Count == 2)
+            {
+                // A credential acts as a read-only system object: one
+                // readable descriptor field may be checked, like
+                // @credential.uber.label. Anything else is refused by
+                // CredentialValue below, so the check never passes a
+                // path that would read a secret. The permission check
+                // comes first, so an unauthorised caller cannot probe
+                // whether a credential exists.
+                await RequireCredentialPermissionAsync(tenant, cancellationToken);
+                var credential = await GetCredentialAsync(connection, path.Hops[0], cancellationToken);
+                _ = CredentialValue(credential, path);
+                return new ResolvedPath(path, [], null, null, null, IsTenant: false, credential);
+            }
+            if (path.Hops.Count > 2)
             {
                 throw new DataResolverException(
-                    $"Data path '{path.Raw}' has more parts after the credential name. Credential settings and secrets are server-side only and can never be read from a page — call the credential from VB6-style code instead.");
+                    $"Data path '{path.Raw}' has more parts after the credential field. Credential settings and secrets are server-side only and can never be read from a page — call the credential from VB6-style code instead.");
             }
             await RequireCredentialPermissionAsync(tenant, cancellationToken);
-            var credential = await GetCredentialAsync(connection, path.Hops[0], cancellationToken);
-            return new ResolvedPath(path, [], null, null, null, IsTenant: false, credential);
+            var descriptor = await GetCredentialAsync(connection, path.Hops[0], cancellationToken);
+            return new ResolvedPath(path, [], null, null, null, IsTenant: false, descriptor);
         }
 
         ObjectDefinition rootObject;
@@ -361,11 +567,71 @@ public sealed class DataResolver : IDataResolver
     }
 
     /// <summary>
+    /// Many descriptors in one small SELECT: the batch resolve fetches
+    /// every credential a page names at once, never one query per
+    /// path. Non-secret columns only, like <see cref="GetCredentialAsync"/>.
+    /// Keyed by api_name (case-insensitive); a name that is not there
+    /// is simply absent, and the caller refuses it.
+    /// </summary>
+    private static async Task<IReadOnlyDictionary<string, ResolvedCredential>> GetCredentialsAsync(
+        TenantConnection connection, IReadOnlyList<string> apiNames, CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<string, ResolvedCredential>(StringComparer.OrdinalIgnoreCase);
+        await using var command = new NpgsqlCommand(
+            "SELECT id, api_name, label, auth_type, endpoint_url FROM named_credentials WHERE api_name = ANY($1)",
+            connection.Connection, connection.Transaction);
+        command.Parameters.AddWithValue(apiNames.ToArray());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var credential = new ResolvedCredential(
+                reader.GetGuid(0),
+                reader.GetString(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetString(4));
+            result[credential.ApiName] = credential;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Runs a batch query: one row per record, one value column per
+    /// path (v0, v1, …). Returns the values in path order, or null
+    /// when the record is missing — the caller then resolves every
+    /// path in the group to null, the same as the single-value
+    /// resolve. Only the first row is read: a batch query is for one
+    /// record per object group.
+    /// </summary>
+    private static async Task<IReadOnlyList<object?>?> ExecuteMultiAsync(
+        TenantConnection connection, BuiltQuery query, int columnCount, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(query.Sql, connection.Connection, connection.Transaction);
+        foreach (var parameter in query.Parameters)
+        {
+            command.Parameters.AddWithValue(parameter.Name, parameter.Value ?? DBNull.Value);
+        }
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            return null;
+        }
+        var values = new List<object?>(columnCount);
+        for (var i = 0; i < columnCount; i++)
+        {
+            values.Add(await reader.IsDBNullAsync(i + 1, cancellationToken) ? null : reader.GetValue(i + 1));
+        }
+        return values;
+    }
+
+    /// <summary>
     /// Reading a credential's (non-secret) descriptor needs
     /// manage_credentials — unless nobody in the tenant holds it yet
-    /// (bootstrap, the same shape as manage_users, manage_objects and
-    /// manage_company_setting). Using the credential for a callout is
-    /// the Callout Gateway's job, with its own checks; this only
+    /// and the caller is the tenant superadmin (first-admin
+    /// bootstrap, the same shape as manage_users, manage_objects and
+    /// manage_company_setting). Any other signed-in user is refused
+    /// even while nobody holds it. Using the credential for a callout
+    /// is the Callout Gateway's job, with its own checks; this only
     /// decides whether the resolver may name it.
     /// </summary>
     private async Task RequireCredentialPermissionAsync(TenantContext tenant, CancellationToken cancellationToken)
@@ -375,7 +641,8 @@ public sealed class DataResolver : IDataResolver
         {
             return;
         }
-        if (!await permissions.HasAnyManageCredentialsHolderAsync(tenant, cancellationToken))
+        if (!await permissions.HasAnyManageCredentialsHolderAsync(tenant, cancellationToken)
+            && await permissions.IsTenantSuperadminAsync(tenant, cancellationToken))
         {
             return;
         }

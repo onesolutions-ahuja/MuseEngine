@@ -19,8 +19,9 @@ namespace Platform.Modules.CompanySetting;
 ///   tenant's own company information, and row-level security already
 ///   confines every query to the caller's own tenant.
 /// - Editing needs the manage_company_setting system permission,
-///   except for the bootstrap: until anyone in the tenant holds it,
-///   the first user may edit, so the first admin can be set up.
+///   except for the first-admin bootstrap: until anyone in the tenant
+///   holds it, only the tenant superadmin may edit, so the first
+///   admin can be set up. Any other signed-in user is refused.
 /// - There is no delete endpoint: the tenant object can never be
 ///   deleted. Trying to delete it through the Object Manager
 ///   (DELETE /api/objects/tenant) is refused with 409 by the

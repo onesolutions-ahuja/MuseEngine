@@ -9,13 +9,14 @@ namespace Platform.Modules.Studio;
 
 /// <summary>
 /// Turns a saved App Studio design into the files of a published app.
-/// One place, so the in-process publisher in Platform.Api and the
-/// standalone Publish Worker build exactly the same bundle:
+/// One place, so the in-process publisher in Platform.Api builds
+/// exactly the same bundle every time:
 /// <list type="bullet">
-/// <item>CSS: one <c>styles/&lt;Page&gt;.css</c> per page (CssConverter), plus <c>styles.css</c> (all pages together) for the runtime.</item>
+/// <item>CSS: one <c>styles/&lt;Page&gt;.css</c> per page (CssConverter), plus <c>styles.css</c> (all pages together) for the runtime — and one <c>src/components/&lt;Component&gt;.css</c> per component in the React tree, the same rule the per-page file writes.</item>
 /// <item>TypeScript: one <c>handlers/&lt;Component&gt;.ts</c> per component (TypeScriptConverter), hand-written looking.</item>
-/// <item>C#: AppConfig.cs, the app class, one file per page and one per component (CSharpConverter).</item>
-/// <item>Runtime: <c>index.html</c>, <c>app.js</c> and <c>design.json</c> — a plain static web app the Platform API serves at /apps/&lt;slug&gt;. It renders the design, resolves @ bindings through POST /api/studio/resolve with the platform token, navigates menubar/button clicks, shows "No data" for empty lists, and runs the converted event handlers (the TypeScript converter's output, stripped to plain JavaScript — the only TypeScript-only bits it emits are <c>let x: string =</c> and <c>: Promise&lt;…&gt;</c> on function headers).</item>
+/// <item>C#: AppConfig.cs, the app class, one file per page and one per component (CSharpConverter), plus a <c>&lt;App&gt;.csproj</c> so the folder is a real buildable project (net10.0, no external packages) and an <c>app.json</c> manifest (slug, version, landing page, per-app token lifetime).</item>
+/// <item>React: a real Vite + React + TypeScript project under <c>react/</c> (package.json, vite.config.ts, index.html, src/main.tsx, src/App.tsx, one src/pages/&lt;Page&gt;.tsx per page, one src/components/&lt;Component&gt;.tsx per component). An output artefact for now — the static runtime keeps serving the app, and `npm run build` is not wired into publish.</item>
+/// <item>Runtime: <c>index.html</c>, <c>app.js</c> and <c>design.json</c> — a plain static web app the Platform API serves at /apps/&lt;slug&gt;. It renders the design, resolves @ bindings through POST /api/studio/resolve, navigates menubar/button clicks, shows "No data" for empty lists, and runs the converted event handlers (the TypeScript converter's output, stripped to plain JavaScript — the only TypeScript-only bits it emits are <c>let x: string =</c> and <c>: Promise&lt;…&gt;</c> on function headers). Before it renders, it fetches a per-app token (POST /api/apps/&lt;slug&gt;/token) and sends it as Bearer on resolve, callout and run calls; when that fetch fails it keeps working with the platform token and logs a warning.</item>
 /// </list>
 /// Images are never copied into the bundle: an image src is an
 /// assets-library URL or an @ field, resolved at runtime. When any
@@ -46,7 +47,14 @@ public sealed class StudioPublishBuilder
         this.csharpConverter = csharpConverter;
     }
 
-    public BuildResult Build(JsonElement design, string appName, string slug)
+    /// <summary>
+    /// Converts a saved design to the published app's files.
+    /// <paramref name="version"/> is the version number being
+    /// published (from the publish job); it is recorded in app.json.
+    /// When it is not known the builder leaves it out — the publish
+    /// pipeline writes the final app.json with the version anyway.
+    /// </summary>
+    public BuildResult Build(JsonElement design, string appName, string slug, int? version = null)
     {
         var files = new List<BuiltFile>();
         var diagnostics = new List<BuildDiagnostic>();
@@ -76,6 +84,7 @@ public sealed class StudioPublishBuilder
         // --- TypeScript: one handler file per component.
         var tsConverter = new TypeScriptConverter();
         var tsByComponent = new Dictionary<string, string>(StringComparer.Ordinal);
+        var handlerFileByKey = new Dictionary<string, string>(StringComparer.Ordinal);
         var usedHandlerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (pageName, input) in parsed.TypeScriptComponents)
         {
@@ -100,6 +109,7 @@ public sealed class StudioPublishBuilder
             {
                 files.Add(new BuiltFile($"handlers/{fileName}", result.TypeScript));
                 tsByComponent[pageName + "|" + input.Name] = result.TypeScript;
+                handlerFileByKey[pageName + "|" + input.Name] = fileName;
             }
         }
 
@@ -138,6 +148,7 @@ public sealed class StudioPublishBuilder
                 var pageFileName = UniqueHandlerName(page.Name + "Page", usedHandlerNames);
                 files.Add(new BuiltFile($"handlers/{pageFileName}", pageResult.TypeScript));
                 tsByComponent[pageKey] = pageResult.TypeScript;
+                handlerFileByKey[pageKey] = pageFileName;
             }
 
             // Page declarations: simple Dim/Const lines become `let` /
@@ -199,13 +210,62 @@ public sealed class StudioPublishBuilder
             return new BuildResult(false, files, diagnostics);
         }
 
+        // --- C# project: the folder must be a real buildable project,
+        // so `dotnet build` can run on it. One .csproj, net10.0, no
+        // external packages — the generated code only uses the framework.
+        // The SDK default glob compiles every .cs file under the folder
+        // (AppConfig.cs, the app class, Pages/*.cs, Components/*.cs).
+        var assemblyName = ToPascalCase(appName) + "App";
+        files.Add(new BuiltFile($"{assemblyName}.csproj", EmitProjectFile(assemblyName)));
+
+        // --- Manifest: slug, version, landing page and the per-app
+        // token lifetime, the same shape AppBundleStore reads
+        // (tokenLifetimeHours). The publish pipeline writes the final
+        // app.json with the app id, file list and publish time; this
+        // one means a folder built by the builder alone is still a
+        // bundle the App Runner can load.
+        var manifest = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["slug"] = slug,
+            ["landingPage"] = parsed.LandingPageName,
+            ["tokenLifetimeHours"] = parsed.CSharpApp.TokenLifetimeHours,
+        };
+        if (version is not null)
+        {
+            manifest["version"] = version.Value;
+        }
+
+        files.Add(new BuiltFile("app.json", JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }) + "\n"));
+
+        // --- React project tree, under react/ (see ReactProjectEmitter).
+        // Per-component CSS: one file per component, the same rule the
+        // per-page CSS writes for it.
+        var componentCss = cssConverter.ConvertComponents(parsed.CssApp);
+        files.AddRange(ReactProjectEmitter.Emit(parsed, appName, slug, handlerFileByKey, componentCss));
+
         // --- Runtime: the runnable web app (design.json + app.js + index.html).
         files.Add(new BuiltFile("design.json", design.GetRawText()));
-        files.Add(new BuiltFile("app.js", EmitRuntimeJs(tsByComponent, pageDeclarations)));
+        files.Add(new BuiltFile("app.js", EmitRuntimeJs(slug, tsByComponent, pageDeclarations)));
         files.Add(new BuiltFile("index.html", EmitIndexHtml(appName, parsed.LandingPageName)));
 
         return new BuildResult(true, files, diagnostics);
     }
+
+    private static string EmitProjectFile(string assemblyName) =>
+        "<Project Sdk=\"Microsoft.NET.Sdk\">\n" +
+        "\n" +
+        "  <!-- Generated from the App Studio design. A real project:\n" +
+        "       `dotnet build` compiles the generated C# into\n" +
+        "       bin/Release/net10.0/<AssemblyName>.dll, which the App\n" +
+        "       Runner loads and runs. No external packages. -->\n" +
+        "  <PropertyGroup>\n" +
+        "    <TargetFramework>net10.0</TargetFramework>\n" +
+        $"    <AssemblyName>{assemblyName}</AssemblyName>\n" +
+        "    <Nullable>enable</Nullable>\n" +
+        "    <ImplicitUsings>enable</ImplicitUsings>\n" +
+        "  </PropertyGroup>\n" +
+        "\n" +
+        "</Project>\n";
 
     // ------------------------------------------------------------------
     // Runtime emitter (plain JavaScript, no build step)
@@ -226,33 +286,85 @@ public sealed class StudioPublishBuilder
 
     /// <summary>
     /// The published app's JavaScript. It fetches design.json, renders
-    /// the landing page, resolves @ bindings through the platform API
-    /// with the platform token (the app is launched from the App
-    /// Switcher using the main login), runs OnLoad handlers, navigates
-    /// on menu/button clicks, and shows "No data" for empty lists.
+    /// the landing page, resolves @ bindings through the platform API,
+    /// runs OnLoad handlers, navigates on menu/button clicks, and shows
+    /// "No data" for empty lists.
     /// Page handlers (pageName|__page__) run around the page change:
     /// the old page's OnUnload before leaving it, the new page's
     /// OnLoad then OnActivate after it is shown, and the page's
     /// OnClick when its background itself is clicked.
+    ///
+    /// Tokens: before rendering, the app fetches a per-app token
+    /// (POST /api/apps/&lt;slug&gt;/token, with the platform token) and
+    /// sends it as Bearer on resolve, callout and run calls. When that
+    /// fetch fails — the endpoint is new, or the app token cannot be
+    /// issued — the app keeps working with the platform token and logs
+    /// a clear console warning, so existing apps do not break.
+    ///
+    /// Named Credentials: a VB6 callout (CallCredential in user code —
+    /// the TypeScript translator passes the call through unchanged)
+    /// calls POST /api/apps/&lt;slug&gt;/callout with the credential's
+    /// API name, the operation and the payload. The server runs the
+    /// HTTP callout with the stored secret; secrets never reach the
+    /// browser.
     /// </summary>
     private static string EmitRuntimeJs(
+        string slug,
         IReadOnlyDictionary<string, string> tsByComponent,
         IReadOnlyDictionary<string, string> pageDeclarations)
     {
         var js = new StringBuilder();
         js.AppendLine("// Published app runtime — generated by App Studio (Module 3).");
         js.AppendLine("// Renders design.json with styles.css. Data comes from the");
-        js.AppendLine("// platform API (POST /api/studio/resolve) with the platform token.");
+        js.AppendLine("// platform API (POST /api/studio/resolve). Before rendering,");
+        js.AppendLine("// the app fetches a per-app token (POST /api/apps/<slug>/token)");
+        js.AppendLine("// and sends it as Bearer on resolve, callout and run calls;");
+        js.AppendLine("// when that fetch fails it falls back to the platform token");
+        js.AppendLine("// and logs a warning, so existing apps keep working.");
         js.AppendLine("'use strict';");
         js.AppendLine();
+        js.AppendLine($"const APP_SLUG = {JsonString(slug)};");
         js.AppendLine("const token = () => localStorage.getItem('museengine_token');");
+        js.AppendLine("let appToken = null;");
+        js.AppendLine("const authToken = () => appToken || token();");
+        js.AppendLine("async function initAppToken() {");
+        js.AppendLine("  try {");
+        js.AppendLine("    const res = await fetch('/api/apps/' + APP_SLUG + '/token', { method: 'POST',");
+        js.AppendLine("      headers: { 'Authorization': 'Bearer ' + (token() || '') } });");
+        js.AppendLine("    if (!res.ok) throw new Error('per-app token fetch failed (' + res.status + ')');");
+        js.AppendLine("    const data = await res.json();");
+        js.AppendLine("    if (data && typeof data.token === 'string' && data.token) appToken = data.token;");
+        js.AppendLine("  } catch (e) {");
+        js.AppendLine("    console.warn('Could not fetch a per-app token for ' + APP_SLUG + '; using the platform token.', e);");
+        js.AppendLine("  }");
+        js.AppendLine("}");
         js.AppendLine("async function resolveData(path) {");
         js.AppendLine("  const res = await fetch('/api/studio/resolve', { method: 'POST',");
-        js.AppendLine("    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (token() || '') },");
+        js.AppendLine("    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (authToken() || '') },");
         js.AppendLine("    body: JSON.stringify({ path }) });");
         js.AppendLine("  if (!res.ok) throw new Error('Could not resolve ' + path + ' (' + res.status + ')');");
         js.AppendLine("  const data = await res.json();");
         js.AppendLine("  return data.value;");
+        js.AppendLine("}");
+        js.AppendLine("// Named Credential callout, run server-side: the browser sends");
+        js.AppendLine("// only the credential's API name, the operation and the payload.");
+        js.AppendLine("async function callCredential(credentialApiName, operation, payload) {");
+        js.AppendLine("  const res = await fetch('/api/apps/' + APP_SLUG + '/callout', { method: 'POST',");
+        js.AppendLine("    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (authToken() || '') },");
+        js.AppendLine("    body: JSON.stringify({ credentialApiName, operation, payload }) });");
+        js.AppendLine("  if (!res.ok) throw new Error('Callout failed (' + res.status + ')');");
+        js.AppendLine("  return res.json();");
+        js.AppendLine("}");
+        js.AppendLine("// VB6 spells it CallCredential; the generated handlers call it bare.");
+        js.AppendLine("async function CallCredential(credentialApiName, operation, payload) { return callCredential(credentialApiName, operation, payload); }");
+        js.AppendLine("// Run one generated C# handler on the server (POST /api/apps/<slug>/run).");
+        js.AppendLine("async function runAppHandler(method, args) {");
+        js.AppendLine("  const res = await fetch('/api/apps/' + APP_SLUG + '/run', { method: 'POST',");
+        js.AppendLine("    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (authToken() || '') },");
+        js.AppendLine("    body: JSON.stringify({ method, args: args || {} }) });");
+        js.AppendLine("  if (!res.ok) throw new Error('Run failed (' + res.status + ')');");
+        js.AppendLine("  const data = await res.json();");
+        js.AppendLine("  return data.result;");
         js.AppendLine("}");
         js.AppendLine("function showMessage(message) { window.alert(message); }");
         js.AppendLine();
@@ -345,7 +457,8 @@ public sealed class StudioPublishBuilder
         js.AppendLine("  for (const child of page.components.filter(c => c.parentId === comp.id)) await renderComponent(el, page, child);");
         js.AppendLine("}");
         js.AppendLine("async function safeResolve(path) { try { const v = await resolveData(path); return v === null || v === undefined ? '' : String(v); } catch (e) { return path; } }");
-        js.AppendLine("fetch('design.json').then(r => r.json()).then(d => { design = d; const landing = d.pages.find(p => p.isLandingPage) || d.pages[0]; if (landing) showPage(landing.name); }).catch(e => { document.getElementById('app').textContent = 'This app could not be opened: ' + e.message; });");
+        js.AppendLine("// Fetch the per-app token first (falls back to the platform token when it fails), then open the landing page.");
+        js.AppendLine("initAppToken().then(() => fetch('design.json').then(r => r.json()).then(d => { design = d; const landing = d.pages.find(p => p.isLandingPage) || d.pages[0]; if (landing) showPage(landing.name); }).catch(e => { document.getElementById('app').textContent = 'This app could not be opened: ' + e.message; }));");
         return js.ToString();
     }
 

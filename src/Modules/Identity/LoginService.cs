@@ -6,7 +6,7 @@ namespace Platform.Modules.Identity;
 /// <summary>
 /// The result of a successful login: a platform token and who it is for.
 /// <see cref="MustChangePassword"/> is true when the user still has a
-/// temporary password (temp1234): no token is issued in that case, and
+/// temporary password: no token is issued in that case, and
 /// the caller must send the user to change the password first.
 /// </summary>
 public sealed record LoginResult(
@@ -52,6 +52,16 @@ public interface ILoginService
     /// not be trusted for any reason.
     /// </summary>
     Task<PlatformTokenClaims?> ValidateTokenAsync(string token, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Checks an app token: signature, audience "app", and its own
+    /// expiry (up to 1 week, longer than the 4-hour platform token).
+    /// Also refuses it when the platform token it was issued from has
+    /// been revoked (logout), so an app token does not outlive a
+    /// logout. Returns the claims on success, or null when the token
+    /// must not be trusted for any reason.
+    /// </summary>
+    Task<AppTokenClaims?> ValidateAppTokenAsync(string token, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Changes a password, using the email and the current password
@@ -186,7 +196,7 @@ public sealed class LoginService : ILoginService
 
         if (mustChangePassword)
         {
-            // A temporary password (temp1234) must be changed before
+            // A temporary password must be changed before
             // the user may sign in: no token is issued. The caller
             // answers with "Password change required" and the user
             // changes it through ChangePasswordAsync, which needs no
@@ -323,6 +333,28 @@ public sealed class LoginService : ILoginService
         }
 
         if (await revocationStore.IsRevokedAsync(claims.TokenId, cancellationToken))
+        {
+            return null;
+        }
+
+        return claims;
+    }
+
+    public async Task<AppTokenClaims?> ValidateAppTokenAsync(
+        string token,
+        CancellationToken cancellationToken = default)
+    {
+        var claims = tokenService.ValidateAppToken(token);
+        if (claims is null)
+        {
+            return null;
+        }
+
+        // Logging out revokes the platform token — and the app tokens
+        // issued from it, so a published app stops working after a
+        // logout instead of running on for up to a week.
+        if (claims.ParentTokenId is not null
+            && await revocationStore.IsRevokedAsync(claims.ParentTokenId, cancellationToken))
         {
             return null;
         }

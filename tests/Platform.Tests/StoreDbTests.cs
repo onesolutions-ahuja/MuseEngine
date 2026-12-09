@@ -97,8 +97,10 @@ public sealed class StoreDbTests : IAsyncLifetime
         userId = Guid.NewGuid();
         otherTenantId = Guid.NewGuid();
         otherUserId = Guid.NewGuid();
-        await CreateTenantUserAsync(admin, tenantId, userId, "store-user@example.com", "Store Test Tenant");
-        await CreateTenantUserAsync(admin, otherTenantId, otherUserId, "store-other@example.com", "Store Other Tenant");
+        // Both tenants' first users are tenant superadmins, so the
+        // first-admin bootstrap applies to publishing and installing.
+        await CreateTenantUserAsync(admin, tenantId, userId, "store-user@example.com", "Store Test Tenant", isTenantSuperadmin: true);
+        await CreateTenantUserAsync(admin, otherTenantId, otherUserId, "store-other@example.com", "Store Other Tenant", isTenantSuperadmin: true);
 
         var factory = new TenantConnectionFactory(AppConnectionString);
         var permissions = new PermissionService(
@@ -395,7 +397,7 @@ public sealed class StoreDbTests : IAsyncLifetime
         return JsonDocument.Parse(json).RootElement;
     }
 
-    private async Task CreateTenantUserAsync(NpgsqlConnection admin, Guid tenant, Guid user, string email, string tenantName)
+    private async Task CreateTenantUserAsync(NpgsqlConnection admin, Guid tenant, Guid user, string email, string tenantName, bool isTenantSuperadmin = false)
     {
         await using (var insertTenant = new NpgsqlCommand(
             "INSERT INTO tenants (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", admin))
@@ -406,13 +408,14 @@ public sealed class StoreDbTests : IAsyncLifetime
         }
 
         await using (var userCommand = new NpgsqlCommand(
-            "INSERT INTO users (tenant_id, id, email, password_hash, status) VALUES ($1, $2, $3, $4, 'active')",
+            "INSERT INTO users (tenant_id, id, email, password_hash, status, is_tenant_superadmin) VALUES ($1, $2, $3, $4, 'active', $5)",
             admin))
         {
             userCommand.Parameters.AddWithValue(tenant);
             userCommand.Parameters.AddWithValue(user);
             userCommand.Parameters.AddWithValue(email);
             userCommand.Parameters.AddWithValue(PasswordHasher.Hash("correct-password-1"));
+            userCommand.Parameters.AddWithValue(isTenantSuperadmin);
             await userCommand.ExecuteNonQueryAsync();
         }
 

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 
 namespace Platform.Infrastructure;
@@ -6,12 +7,76 @@ namespace Platform.Infrastructure;
 /// Applies the plain SQL files in <c>db/migrations</c>, in filename order.
 /// Each file is recorded in <c>schema_migrations</c>, so a file is never
 /// applied twice. Never edit a file that has already been applied — add a
-/// new one instead. Migrations run as the database owner role, which is a
-/// separate role from the app role (the app role must never own the tables
-/// and must never be given BYPASSRLS).
+/// new one instead. Migrations run as a separate database login
+/// (ConnectionStrings:MuseEngineMigrations), never as the app login:
+/// the migration login owns the schema, the app login only gets grants
+/// on the app's tables and must never own the tables or be given
+/// BYPASSRLS. See <see cref="ResolveMigrationConnectionString"/>.
 /// </summary>
 public static class MigrationRunner
 {
+    /// <summary>The environment variable that overrides the migration connection string.</summary>
+    public const string MigrationConnectionStringVariable = "MUSEENGINE_MIGRATION_DATABASE_URL";
+
+    /// <summary>
+    /// The connection string migrations run as. First the
+    /// <c>MUSEENGINE_MIGRATION_DATABASE_URL</c> environment variable,
+    /// then <c>ConnectionStrings:MuseEngineMigrations</c>. In
+    /// Development only, when neither is set, the app connection
+    /// string is used as a fallback so a local run keeps working
+    /// before the DBA creates the migration login. Outside
+    /// Development a missing migration connection string fails with
+    /// a clear message instead of silently running migrations as the
+    /// app login.
+    /// </summary>
+    public static string ResolveMigrationConnectionString(IConfiguration configuration, bool isDevelopment)
+    {
+        var fromEnvironment = Environment.GetEnvironmentVariable(MigrationConnectionStringVariable);
+        if (!string.IsNullOrWhiteSpace(fromEnvironment))
+        {
+            return fromEnvironment;
+        }
+
+        var fromConfiguration = configuration.GetConnectionString("MuseEngineMigrations");
+        if (!string.IsNullOrWhiteSpace(fromConfiguration))
+        {
+            return fromConfiguration;
+        }
+
+        if (isDevelopment)
+        {
+            return Environment.GetEnvironmentVariable("DATABASE_URL")
+                ?? configuration.GetConnectionString("MuseEngine")
+                ?? throw new InvalidOperationException(
+                    "No database connection string. Set ConnectionStrings:MuseEngine " +
+                    "in appsettings.json or the DATABASE_URL environment variable.");
+        }
+
+        throw new InvalidOperationException(
+            "No migration connection string. Migrations must run as a separate database login, " +
+            "never as the app login and never as a superuser. Set the " +
+            $"{MigrationConnectionStringVariable} environment variable or " +
+            "ConnectionStrings:MuseEngineMigrations in appsettings.json. " +
+            "See README, database logins.");
+    }
+
+    /// <summary>
+    /// Applies migrations using the migration connection string
+    /// resolved by <see cref="ResolveMigrationConnectionString"/>.
+    /// </summary>
+    public static Task<IReadOnlyList<string>> ApplyAsync(
+        IConfiguration configuration,
+        string migrationsDirectory,
+        bool isDevelopment,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        return ApplyAsync(
+            ResolveMigrationConnectionString(configuration, isDevelopment),
+            migrationsDirectory,
+            cancellationToken);
+    }
+
     public static async Task<IReadOnlyList<string>> ApplyAsync(
         string connectionString,
         string migrationsDirectory,

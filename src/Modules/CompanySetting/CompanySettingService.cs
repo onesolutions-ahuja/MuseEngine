@@ -33,8 +33,9 @@ namespace Platform.Modules.CompanySetting;
 ///   company information, and row-level security already confines
 ///   every query to the caller's own tenant.
 /// - Edit: the manage_company_setting system permission. Until anyone
-///   in the tenant holds it, the first user may edit (bootstrap, the
-///   same shape as manage_users and manage_objects).
+///   in the tenant holds it, only the tenant superadmin may edit
+///   (first-admin bootstrap, the same shape as manage_users and
+///   manage_objects). Any other signed-in user is refused.
 /// - Adding, renaming or deleting fields on the tenant object is an
 ///   Object Manager job, not a Company Setting job: it goes through
 ///   the normal MetadataEndpoints, gated on manage_objects, and the
@@ -373,7 +374,7 @@ public sealed class CompanySettingService : ICompanySettingService
         return ToTenantSetting(tenant, fields, ensured.RecordId, name, JsonSerializer.Serialize(data));
     }
 
-    /// <summary>Editing needs manage_company_setting — unless nobody in the tenant holds it yet (bootstrap).</summary>
+    /// <summary>Editing needs manage_company_setting — unless nobody in the tenant holds it yet and the caller is the tenant superadmin (first-admin bootstrap). Any other signed-in user is refused even while nobody holds it.</summary>
     private async Task RequireEditPermissionAsync(TenantContext tenant, CancellationToken cancellationToken)
     {
         var effective = await permissions.GetEffectivePermissionsAsync(tenant, cancellationToken);
@@ -382,7 +383,8 @@ public sealed class CompanySettingService : ICompanySettingService
             return;
         }
 
-        if (!await permissions.HasAnyManageCompanySettingHolderAsync(tenant, cancellationToken))
+        if (!await permissions.HasAnyManageCompanySettingHolderAsync(tenant, cancellationToken)
+            && await permissions.IsTenantSuperadminAsync(tenant, cancellationToken))
         {
             return;
         }

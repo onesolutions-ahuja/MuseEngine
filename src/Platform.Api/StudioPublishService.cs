@@ -3,21 +3,22 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Platform.Infrastructure;
 using Platform.Modules.Studio;
-using PublishWorker;
 
 namespace Platform.Api;
 
 /// <summary>
-/// The in-process publisher. App Studio's Publish only inserts a
-/// queued row in studio_publish_jobs — this service does the work,
-/// inside the Platform API, so a publish finishes with only the API
-/// and the client running (the setup Vishal already uses; no
-/// PublishWorker process needed).
+/// The in-process publisher — the only publisher. App Studio's Publish
+/// only inserts a queued row in studio_publish_jobs — this service does
+/// the work, inside the Platform API, so a publish finishes with only
+/// the API and the client running (the setup Vishal already uses; no
+/// separate worker process needed).
 ///
 /// Every 5 seconds it looks for queued jobs, claims one per tenant
 /// (queued -&gt; running, in one statement, so a job can never run
 /// twice), converts the saved design with the same converters and
-/// pipeline the standalone worker uses, and only then flips the live
+/// pipeline, builds the generated app (a real `dotnet build` when
+/// dotnet is installed, otherwise a structural check — see
+/// DotNetAppBuilder.IsAvailableAsync), and only then flips the live
 /// pointer: the file live.json AND the database app_publications row.
 /// A failed conversion or a failed build leaves the job failed and
 /// the live version exactly as it was — nothing ever goes live
@@ -122,7 +123,7 @@ public sealed class StudioPublishService : BackgroundService
 
         // Claim one queued job. The claim commits here, so a second
         // publisher (or a restart) can never pick the same job up.
-        PublishJob? job;
+        Platform.Modules.Studio.PublishJob? job;
         await using (var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken))
         {
             job = await studioStore.ClaimQueuedPublishJobAsync(connection, tenantId, cancellationToken);
@@ -155,7 +156,7 @@ public sealed class StudioPublishService : BackgroundService
         }
     }
 
-    private async Task RunJobAsync(TenantContext tenant, PublishJob job, string rootPath, CancellationToken cancellationToken)
+    private async Task RunJobAsync(TenantContext tenant, Platform.Modules.Studio.PublishJob job, string rootPath, CancellationToken cancellationToken)
     {
         // Load the app and the saved version.
         StudioApp app;
@@ -174,7 +175,7 @@ public sealed class StudioPublishService : BackgroundService
         // Convert the design to the published app's files. Any
         // converter problem fails the job here — nothing is written
         // and nothing goes live.
-        var built = publishBuilder.Build(version.Design, app.Label, app.Slug);
+        var built = publishBuilder.Build(version.Design, app.Label, app.Slug, version.VersionNo);
         if (!built.Success)
         {
             var first = built.Diagnostics.FirstOrDefault();
@@ -185,23 +186,42 @@ public sealed class StudioPublishService : BackgroundService
             return;
         }
 
-        var workerJob = new PublishWorker.PublishJob(
+        var bundleJob = new PublishBundleJob(
             AppId: app.Id.ToString(),
             Slug: app.Slug,
             AppName: app.Label,
             Version: version.VersionNo,
             LandingPage: landingPageName,
             TokenLifetimeHours: app.TokenLifetimeHours,
-            Files: built.Files.Select(f => new PublishWorker.PublishFile(f.RelativePath, f.Content)).ToList(),
-            Diagnostics: built.Diagnostics.Select(d => new PublishWorker.PublishDiagnostic(
+            Files: built.Files.Select(f => new PublishFile(f.RelativePath, f.Content)).ToList(),
+            Diagnostics: built.Diagnostics.Select(d => new PublishDiagnostic(
                 d.Code, d.Message, d.PageName, d.ComponentName, d.Kind)).ToList());
 
         // Write files -> build -> flip the file live pointer. Only
-        // after the build passes does anything go live.
+        // after the build passes does anything go live. The build is a
+        // real `dotnet build` when dotnet is installed on this machine
+        // (it is on a developer PC); where it is not, only the
+        // structural check runs, and that is logged loudly — a
+        // structural pass is not proof the generated C# compiles.
+        IAppBuilder appBuilder;
+        if (await DotNetAppBuilder.IsAvailableAsync(cancellationToken))
+        {
+            appBuilder = new DotNetAppBuilder();
+        }
+        else
+        {
+            logger.LogWarning(
+                "dotnet is not installed on this machine, so publish of {Slug} v{Version} " +
+                "runs only the structural check (balanced brackets, no empty files). " +
+                "The generated C# is NOT compiled. Install the .NET SDK for a real build.",
+                app.Slug, version.VersionNo);
+            appBuilder = new StructuralAppBuilder();
+        }
+
         var pipeline = new PublishPipeline(
             new FileLivePointerStore(rootPath),
-            new StructuralAppBuilder());
-        var result = await pipeline.PublishAsync(workerJob, rootPath, cancellationToken);
+            appBuilder);
+        var result = await pipeline.PublishAsync(bundleJob, rootPath, cancellationToken);
         if (!result.Success)
         {
             await FailJobAsync(tenant, job, result.Error ?? "The published app failed to build.", cancellationToken);
@@ -210,18 +230,21 @@ public sealed class StudioPublishService : BackgroundService
 
         // The build passed and the file pointer flipped. Now flip the
         // database live pointer too, so the App Switcher lists the app.
+        // Renamed to liveConnection: this method already uses the name
+        // 'connection' inside the block above, and C# (CS0136) does not
+        // allow a second 'connection' in the method scope.
         var bundleUri = "/apps/" + app.Slug;
-        await using var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
-        await studioStore.PublishVersionLiveAsync(connection, tenant.TenantId, app.Id, version.Id, bundleUri, cancellationToken);
-        await studioStore.UpdatePublishJobAsync(connection, tenant.TenantId, job.Id, "succeeded", null, bundleUri, cancellationToken);
-        await connection.CommitAsync(cancellationToken);
+        await using var liveConnection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
+        await studioStore.PublishVersionLiveAsync(liveConnection, tenant.TenantId, app.Id, version.Id, bundleUri, cancellationToken);
+        await studioStore.UpdatePublishJobAsync(liveConnection, tenant.TenantId, job.Id, "succeeded", null, bundleUri, cancellationToken);
+        await liveConnection.CommitAsync(cancellationToken);
 
         logger.LogInformation(
             "Published {Slug} v{Version}. Live version is now v{LiveVersion}.",
             app.Slug, version.VersionNo, version.VersionNo);
     }
 
-    private async Task FailJobAsync(TenantContext tenant, PublishJob job, string error, CancellationToken cancellationToken)
+    private async Task FailJobAsync(TenantContext tenant, Platform.Modules.Studio.PublishJob job, string error, CancellationToken cancellationToken)
     {
         logger.LogWarning("Publish job {JobId} failed: {Error}", job.Id, error);
         await using var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);

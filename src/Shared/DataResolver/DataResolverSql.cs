@@ -14,8 +14,9 @@ namespace Platform.DataResolver;
 /// string literals, never interpolated as identifiers.
 ///
 /// RLS on the tenant connection is the second line of defence; like the
-/// Store, every query also filters tenant_id explicitly, because a
-/// local run as the postgres superuser bypasses RLS.
+/// Store, every query also filters tenant_id explicitly, as defence in
+/// depth — the API now refuses to start as a database superuser, and a
+/// superuser bypasses RLS.
 /// </summary>
 public static class DataResolverSql
 {
@@ -75,6 +76,120 @@ public static class DataResolverSql
             new SqlParameter("limit", limit),
             new SqlParameter("offset", offset),
         ]);
+    }
+
+    /// <summary>
+    /// Many values for one object, in one query: every leaf the page
+    /// asks for, for the given records. One SELECT, one row per
+    /// record, one column per path (v0, v1, …). The caller groups
+    /// paths by their root object first, so every path here reads the
+    /// same records table: the root record is r0, and each path's own
+    /// lookup hops get their own aliases (p0r1, p1r1, …) so two paths
+    /// that walk different lookups never share a join. A missing
+    /// record returns no row, which the resolver reads as null for
+    /// every path in the group — the same as the single-value query.
+    /// </summary>
+    public static BuiltQuery BuildMultiValueSql(IReadOnlyList<ResolvedPath> paths, Guid tenantId, IReadOnlyList<Guid> recordIds)
+    {
+        if (paths.Count == 0)
+        {
+            throw new DataResolverException("A batch resolve needs at least one path.");
+        }
+        if (paths.Any(p => p.IsCredential))
+        {
+            throw new DataResolverException("A credential has no record value. Use ResolveCredentialAsync for @credential paths.");
+        }
+        var rootObject = paths[0].RootObject
+            ?? throw new DataResolverException($"Data path '{paths[0].Parsed.Raw}' has no root object to read from.");
+        if (paths.Any(p => p.RootObject is null || p.RootObject.Id != rootObject.Id))
+        {
+            throw new DataResolverException(
+                "A batch resolve groups paths by their root object: every path in one query must read the same object.");
+        }
+        if (recordIds.Count == 0)
+        {
+            throw new DataResolverException("A batch resolve needs at least one record to read from.");
+        }
+
+        var columns = new List<string>();
+        var joins = new System.Text.StringBuilder();
+        for (var i = 0; i < paths.Count; i++)
+        {
+            var (pathJoins, leaf) = MultiLeafAndJoins(paths[i], i);
+            joins.Append(pathJoins);
+            columns.Add($"{leaf} AS v{i}");
+        }
+
+        var sql = $"SELECT r0.id AS id, {string.Join(", ", columns)} FROM records r0{joins} " +
+                  "WHERE r0.id = ANY(@record_ids) AND r0.object_id = @object_id AND r0.tenant_id = @tenant_id AND NOT r0.is_deleted";
+        return new BuiltQuery(sql, [
+            new SqlParameter("record_ids", recordIds.ToArray()),
+            new SqlParameter("object_id", rootObject.Id),
+            new SqlParameter("tenant_id", tenantId),
+        ]);
+    }
+
+    /// <summary>
+    /// One path's joins and leaf, with its own alias namespace: the
+    /// root record is r0 (shared by the whole batch), and lookup hop
+    /// m of path i lands on p{i}r{m}. Same rules as the single-value
+    /// query: a lookup leaf is the target record's id, a scalar leaf
+    /// is the JSONB value cast to its field type, no leaf is the root
+    /// record's id.
+    /// </summary>
+    private static (string Joins, string Leaf) MultiLeafAndJoins(ResolvedPath path, int index)
+    {
+        var joins = new System.Text.StringBuilder();
+        var lookupCount = 0;
+        foreach (var step in path.Steps)
+        {
+            if (step.LookupTarget is null)
+            {
+                continue;
+            }
+            var source = lookupCount == 0 ? "r0" : $"p{index}r{lookupCount}";
+            lookupCount++;
+            var target = $"p{index}r{lookupCount}";
+            joins.Append($" JOIN records {target} ON {target}.id = ({source}.data->>{Quote(step.Field.StorageKey)})::uuid");
+            joins.Append($" AND {target}.tenant_id = @tenant_id AND NOT {target}.is_deleted");
+        }
+
+        // The record the leaf field lives on: one alias per lookup hop
+        // before the leaf step.
+        var leafLookupsBefore = 0;
+        for (var k = 0; k < path.Steps.Count - 1; k++)
+        {
+            if (path.Steps[k].LookupTarget is not null)
+            {
+                leafLookupsBefore++;
+            }
+        }
+        var leafAlias = leafLookupsBefore == 0 ? "r0" : $"p{index}r{leafLookupsBefore}";
+
+        var leaf = path.LeafField;
+        string leafSql;
+        if (leaf is null)
+        {
+            // The path ends at the root object itself (@sale, @tenant).
+            leafSql = "r0.id";
+        }
+        else if (leaf.Type == "lookup")
+        {
+            leafSql = $"p{index}r{leafLookupsBefore + 1}.id";
+        }
+        else
+        {
+            var key = Quote(leaf.StorageKey);
+            leafSql = leaf.Type switch
+            {
+                "number" or "currency" or "percent" => $"({leafAlias}.data->>{key})::numeric",
+                "boolean" => $"({leafAlias}.data->>{key})::boolean",
+                "date" or "datetime" => $"({leafAlias}.data->>{key})::timestamptz",
+                _ => $"{leafAlias}.data->>{key}",
+            };
+        }
+
+        return (joins.ToString(), leafSql);
     }
 
     /// <summary>

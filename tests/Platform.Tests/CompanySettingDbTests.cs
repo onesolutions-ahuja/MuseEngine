@@ -86,7 +86,9 @@ public sealed class CompanySettingDbTests : IAsyncLifetime
 
         tenantId = Guid.NewGuid();
         userId = Guid.NewGuid();
-        await CreateTenantAndUserAsync(admin, tenantId, userId, "Acme Ltd", "company-a@example.com");
+        // Tenant A's user is the tenant superadmin, so the first-admin
+        // bootstrap applies to them.
+        await CreateTenantAndUserAsync(admin, tenantId, userId, "Acme Ltd", "company-a@example.com", isTenantSuperadmin: true);
         tenantBId = Guid.NewGuid();
         userBId = Guid.NewGuid();
         await CreateTenantAndUserAsync(admin, tenantBId, userBId, "Beta Ltd", "company-b@example.com");
@@ -125,7 +127,7 @@ public sealed class CompanySettingDbTests : IAsyncLifetime
         }
     }
 
-    private static async Task CreateTenantAndUserAsync(NpgsqlConnection admin, Guid tenant, Guid user, string tenantName, string email)
+    private static async Task CreateTenantAndUserAsync(NpgsqlConnection admin, Guid tenant, Guid user, string tenantName, string email, bool isTenantSuperadmin = false)
     {
         await using (var insertTenant = new NpgsqlCommand(
             "INSERT INTO tenants (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", admin))
@@ -136,13 +138,14 @@ public sealed class CompanySettingDbTests : IAsyncLifetime
         }
 
         await using (var insertUser = new NpgsqlCommand(
-            "INSERT INTO users (tenant_id, id, email, password_hash, status) VALUES ($1, $2, $3, $4, 'active')",
+            "INSERT INTO users (tenant_id, id, email, password_hash, status, is_tenant_superadmin) VALUES ($1, $2, $3, $4, 'active', $5)",
             admin))
         {
             insertUser.Parameters.AddWithValue(tenant);
             insertUser.Parameters.AddWithValue(user);
             insertUser.Parameters.AddWithValue(email);
             insertUser.Parameters.AddWithValue(PasswordHasher.Hash("correct-password-1"));
+            insertUser.Parameters.AddWithValue(isTenantSuperadmin);
             await insertUser.ExecuteNonQueryAsync();
         }
 
@@ -351,7 +354,8 @@ public sealed class CompanySettingDbTests : IAsyncLifetime
     [Fact]
     public async Task EditPermission_BootstrapThenDeniedOnceSomeoneHoldsIt()
     {
-        // Bootstrap: nobody holds manage_company_setting yet, so the first user may edit.
+        // Bootstrap: nobody holds manage_company_setting yet, so the
+        // tenant superadmin may edit.
         var updated = await CompanySetting().UpdateTenantAsync(Context, Values(("tax_number", "GB111")));
         Assert.Equal("GB111", updated.TaxNumber);
 

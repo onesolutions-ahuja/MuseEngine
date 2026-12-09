@@ -59,7 +59,7 @@ public sealed class CredentialApiTests : IClassFixture<WebApplicationFactory<Pro
 
     // LocalDevKeyVault reads the variable by name; keep the literal
     // next to its use so a rename here cannot silently break the test.
-    private const string LocalDevKeyVaultVariable = "MUSEENGINE_DEV_MASTER_KEY";
+    private const string LocalDevKeyVaultVariable = "MUSEENGINE_KEY_VAULT_KEY";
 
     public async Task InitializeAsync()
     {
@@ -222,12 +222,13 @@ public sealed class CredentialApiTests : IClassFixture<WebApplicationFactory<Pro
     public async Task Bootstrap_OpenForNewTenant_ClosedOnceSomeoneHoldsIt()
     {
         // A brand-new tenant has no permission sets at all, so the
-        // bootstrap is open: its first user may create a credential.
+        // bootstrap is open for its tenant superadmin: they may
+        // create a credential.
         var freshTenantId = Guid.NewGuid();
         extraTenantIds.Add(freshTenantId);
         var freshUserId = Guid.NewGuid();
         await using var admin = await OpenAdminConnectionAsync();
-        await CreateUserAsync(admin, freshTenantId, freshUserId, "fresh-tenant@example.com");
+        await CreateUserAsync(admin, freshTenantId, freshUserId, "fresh-tenant@example.com", isTenantSuperadmin: true);
         var freshToken = await LoginAsync("fresh-tenant@example.com");
 
         var create = new HttpRequestMessage(HttpMethod.Post, "/api/named-credentials");
@@ -244,6 +245,27 @@ public sealed class CredentialApiTests : IClassFixture<WebApplicationFactory<Pro
         });
         using var created = await client.SendAsync(create);
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+
+        // An ordinary user in the same fresh tenant is refused even
+        // while nobody holds manage_credentials: the bootstrap is for
+        // the tenant superadmin only.
+        var freshOrdinaryId = Guid.NewGuid();
+        await CreateUserAsync(admin, freshTenantId, freshOrdinaryId, "fresh-ordinary@example.com");
+        var freshOrdinaryToken = await LoginAsync("fresh-ordinary@example.com");
+        var deniedFresh = new HttpRequestMessage(HttpMethod.Post, "/api/named-credentials");
+        deniedFresh.Headers.Authorization = new AuthenticationHeaderValue("Bearer", freshOrdinaryToken);
+        deniedFresh.Content = JsonContent.Create(new
+        {
+            label = "Slack",
+            authType = "api_key",
+            endpointUrl = "https://slack.com/api",
+            tokenUrl = (string?)null,
+            authorizationUrl = (string?)null,
+            scopes = (string?)null,
+            apiKeyHeader = (string?)null,
+        });
+        using var forbiddenFresh = await client.SendAsync(deniedFresh);
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenFresh.StatusCode);
 
         // In the main tenant the bootstrap is closed: a user without
         // manage_credentials gets 403.
@@ -368,7 +390,7 @@ public sealed class CredentialApiTests : IClassFixture<WebApplicationFactory<Pro
         Assert.Equal(HttpStatusCode.OK, assigned.StatusCode);
     }
 
-    private async Task CreateUserAsync(NpgsqlConnection admin, Guid tenant, Guid id, string email)
+    private async Task CreateUserAsync(NpgsqlConnection admin, Guid tenant, Guid id, string email, bool isTenantSuperadmin = false)
     {
         await using (var tenantCommand = new NpgsqlCommand(
             "INSERT INTO tenants (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", admin))
@@ -379,13 +401,14 @@ public sealed class CredentialApiTests : IClassFixture<WebApplicationFactory<Pro
         }
 
         await using (var user = new NpgsqlCommand(
-            "INSERT INTO users (tenant_id, id, email, password_hash, status) VALUES ($1, $2, $3, $4, 'active')",
+            "INSERT INTO users (tenant_id, id, email, password_hash, status, is_tenant_superadmin) VALUES ($1, $2, $3, $4, 'active', $5)",
             admin))
         {
             user.Parameters.AddWithValue(tenant);
             user.Parameters.AddWithValue(id);
             user.Parameters.AddWithValue(email);
             user.Parameters.AddWithValue(PasswordHasher.Hash("correct-password-1"));
+            user.Parameters.AddWithValue(isTenantSuperadmin);
             await user.ExecuteNonQueryAsync();
         }
 

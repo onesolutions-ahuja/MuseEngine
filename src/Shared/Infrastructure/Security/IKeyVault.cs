@@ -19,14 +19,17 @@ public interface IKeyVault
 
 /// <summary>
 /// Local development only. Reads a dev master key from the environment
-/// variable <c>MUSEENGINE_DEV_MASTER_KEY</c> and refuses to start without
-/// it, so a missing key is loud instead of silently insecure.
+/// variable <c>MUSEENGINE_KEY_VAULT_KEY</c> and refuses to start without
+/// it, so a missing key is loud instead of silently insecure. There is
+/// no fallback value and no hardcoded key: if the variable is not set,
+/// this throws. The startup guard calls this at startup, so a missing
+/// key fails startup with a clear message.
 /// This must never be used with real tenant data. The real implementation
 /// (Azure Key Vault or equivalent) replaces this class in a later phase.
 /// </summary>
 public sealed class LocalDevKeyVault : IKeyVault
 {
-    public const string DevMasterKeyVariable = "MUSEENGINE_DEV_MASTER_KEY";
+    public const string DevMasterKeyVariable = "MUSEENGINE_KEY_VAULT_KEY";
 
     public Task<TenantDataKey> GetDataKeyAsync(Guid tenantId, CancellationToken cancellationToken = default)
     {

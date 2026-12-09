@@ -3,6 +3,9 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
+using Platform.Infrastructure;
+using Platform.Modules.Identity;
+using Platform.Modules.Studio;
 
 namespace Platform.Api;
 
@@ -13,7 +16,10 @@ namespace Platform.Api;
 /// says which version is live, and the files come from its v&lt;N&gt;
 /// folder. Nothing here needs the App Runner process: the Platform
 /// API serves the static bundle, and the app's data comes from the
-/// API itself (POST /api/studio/resolve) with the platform token.
+/// API itself (POST /api/studio/resolve) with the platform token — or
+/// with an app token (POST /api/apps/{slug}/token below), which lives
+/// as long as the app's configured lifetime (up to 1 week) instead of
+/// the platform token's 4 hours.
 /// </summary>
 public static class PublishedAppEndpoints
 {
@@ -41,7 +47,85 @@ public static class PublishedAppEndpoints
                 : Results.NotFound("No such app."));
         endpoints.MapGet("/apps/{slug}/{**path}", (string slug, string path) => ServeAsync(rootPath, slug, path));
 
+        // POST /api/apps/{slug}/token — the per-app token. A signed-in
+        // user with a valid platform token asks for a token for one of
+        // their own tenant's published apps, and gets a token that
+        // lives as long as the app's configured lifetime (1 hour to 1
+        // week, 4 hours when nothing is set). The published app then
+        // uses that token for its data calls instead of the 4-hour
+        // platform token, so a till that stays signed in for a day
+        // does not stop working after 4 hours. 401 without a platform
+        // token; 404 for an unknown slug or an app of another tenant
+        // (the two are answered identically, so slugs cannot be
+        // probed). The app token is tied to the platform token it was
+        // issued from: logging out revokes both.
+        endpoints.MapPost("/api/apps/{slug}/token", async (
+            HttpRequest request,
+            string slug,
+            ILoginService login,
+            IPlatformTokenService tokens,
+            IStudioStore studioStore,
+            ITenantConnectionFactory connectionFactory) =>
+        {
+            var platform = await AuthenticatePlatformAsync(request, login);
+            if (platform is null)
+            {
+                return Results.Unauthorized();
+            }
+
+            try
+            {
+                StudioApp app;
+                await using (var connection = await connectionFactory.CreateTenantConnectionAsync(
+                    new TenantContext(platform.TenantId, platform.UserId, TenantContext.PlatformAudience)))
+                {
+                    app = await studioStore.GetAppBySlugAsync(connection, platform.TenantId, slug)
+                        ?? throw new InvalidOperationException($"App '{slug}' was not found in this tenant.");
+                    await connection.CommitAsync();
+                }
+
+                var hours = StudioVersioning.TokenLifetimeHoursOrDefault(app.TokenLifetimeHours);
+                var lifetime = TimeSpan.FromHours(hours);
+                var token = tokens.IssueAppToken(
+                    platform.TenantId, platform.UserId, app.Slug, lifetime, parentTokenId: platform.TokenId);
+                return Results.Ok(new
+                {
+                    token,
+                    expiresAtUtc = DateTimeOffset.UtcNow.Add(lifetime),
+                    slug = app.Slug,
+                });
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("was not found", StringComparison.Ordinal))
+            {
+                // Unknown slug and another tenant's app are answered
+                // identically (404), so slugs cannot be probed.
+                return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status404NotFound);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
         return endpoints;
+    }
+
+    /// <summary>Platform-token auth for the token endpoint: 401 unless a valid, unrevoked platform token is presented.</summary>
+    private static async Task<PlatformTokenClaims?> AuthenticatePlatformAsync(HttpRequest request, ILoginService login)
+    {
+        if (!request.Headers.TryGetValue("Authorization", out var values))
+        {
+            return null;
+        }
+
+        var header = values.ToString();
+        const string prefix = "Bearer ";
+        if (!header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return await login.ValidateTokenAsync(header[prefix.Length..].Trim());
     }
 
     private static async Task<IResult> ServeAsync(string rootPath, string slug, string? path)

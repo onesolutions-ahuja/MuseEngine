@@ -10,9 +10,10 @@ namespace Platform.Tests;
 
 /// <summary>
 /// Module 4 over real HTTP through the Platform API: the single
-/// /api/security/me/permissions call, the bootstrap rule (the first
-/// user may create the first permission set; afterwards only
-/// manage_users holders may), the 403 for everyone else, and the
+/// /api/security/me/permissions call, the first-admin bootstrap rule
+/// (while nobody holds manage_users, only the tenant superadmin may
+/// create the first permission set; afterwards only manage_users
+/// holders may), the 403 for everyone else, and the
 /// per-user landing app. Needs PostgreSQL running, as in LoginApiTests.
 /// </summary>
 public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Program>>, IAsyncLifetime
@@ -40,6 +41,7 @@ public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Progr
 
     private readonly WebApplicationFactory<Program> factory;
     private readonly HttpClient client;
+    private readonly List<Guid> extraTenantIds = [];
     private Guid tenantId;
     private Guid userId;
     private Guid otherUserId;
@@ -50,6 +52,7 @@ public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Progr
     {
         Environment.SetEnvironmentVariable("DATABASE_URL", AppConnectionString);
         Environment.SetEnvironmentVariable("MUSEENGINE_TOKEN_SIGNING_KEY", TestSigningKey);
+        Environment.SetEnvironmentVariable("MUSEENGINE_KEY_VAULT_KEY", "test-key-vault-key-that-is-long-enough-123456");
         this.factory = factory;
         client = factory.CreateClient();
     }
@@ -87,7 +90,10 @@ public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Progr
         tenantId = Guid.NewGuid();
         userId = Guid.NewGuid();
         otherUserId = Guid.NewGuid();
-        await CreateUserAsync(admin, userId, "security-api@example.com");
+        // The first user is the tenant superadmin, so the first-admin
+        // bootstrap applies to them; the second user is ordinary, so
+        // it must never open for them.
+        await CreateUserAsync(admin, userId, "security-api@example.com", isTenantSuperadmin: true);
         await CreateUserAsync(admin, otherUserId, "security-api-other@example.com");
 
         token = await LoginAsync("security-api@example.com");
@@ -97,44 +103,53 @@ public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Progr
     public async Task DisposeAsync()
     {
         await using var admin = await OpenAdminConnectionAsync();
-        await using var delete = new NpgsqlCommand(
-            """
-            DELETE FROM user_directory WHERE tenant_id = $1;
-            DELETE FROM permission_set_assignments WHERE tenant_id = $1;
-            DELETE FROM object_permissions WHERE tenant_id = $1;
-            DELETE FROM field_permissions WHERE tenant_id = $1;
-            DELETE FROM system_permissions WHERE tenant_id = $1;
-            DELETE FROM app_permissions WHERE tenant_id = $1;
-            DELETE FROM permission_versions WHERE tenant_id = $1;
-            DELETE FROM permission_sets WHERE tenant_id = $1;
-            DELETE FROM users WHERE tenant_id = $1;
-            DELETE FROM roles WHERE tenant_id = $1;
-            DELETE FROM audit_log WHERE tenant_id = $1;
-            DELETE FROM tenants WHERE id = $1;
-            """,
-            admin);
-        delete.Parameters.AddWithValue(tenantId);
-        await delete.ExecuteNonQueryAsync();
+        var tenantIds = new List<Guid> { tenantId };
+        tenantIds.AddRange(extraTenantIds);
+        foreach (var doomed in tenantIds)
+        {
+            await using var delete = new NpgsqlCommand(
+                """
+                DELETE FROM user_directory WHERE tenant_id = $1;
+                DELETE FROM permission_set_assignments WHERE tenant_id = $1;
+                DELETE FROM object_permissions WHERE tenant_id = $1;
+                DELETE FROM field_permissions WHERE tenant_id = $1;
+                DELETE FROM system_permissions WHERE tenant_id = $1;
+                DELETE FROM app_permissions WHERE tenant_id = $1;
+                DELETE FROM permission_versions WHERE tenant_id = $1;
+                DELETE FROM permission_sets WHERE tenant_id = $1;
+                DELETE FROM users WHERE tenant_id = $1;
+                DELETE FROM roles WHERE tenant_id = $1;
+                DELETE FROM audit_log WHERE tenant_id = $1;
+                DELETE FROM tenants WHERE id = $1;
+                """,
+                admin);
+            delete.Parameters.AddWithValue(doomed);
+            await delete.ExecuteNonQueryAsync();
+        }
     }
 
-    private async Task CreateUserAsync(NpgsqlConnection admin, Guid id, string email)
+    private async Task CreateUserAsync(NpgsqlConnection admin, Guid id, string email, bool isTenantSuperadmin = false)
+        => await CreateUserInTenantAsync(admin, tenantId, id, email, isTenantSuperadmin);
+
+    private async Task CreateUserInTenantAsync(NpgsqlConnection admin, Guid tenant, Guid id, string email, bool isTenantSuperadmin = false)
     {
-        await using (var tenant = new NpgsqlCommand(
+        await using (var tenantCommand = new NpgsqlCommand(
             "INSERT INTO tenants (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", admin))
         {
-            tenant.Parameters.AddWithValue(tenantId);
-            tenant.Parameters.AddWithValue("Security API Test Tenant");
-            await tenant.ExecuteNonQueryAsync();
+            tenantCommand.Parameters.AddWithValue(tenant);
+            tenantCommand.Parameters.AddWithValue("Security API Test Tenant");
+            await tenantCommand.ExecuteNonQueryAsync();
         }
 
         await using (var user = new NpgsqlCommand(
-            "INSERT INTO users (tenant_id, id, email, password_hash, status) VALUES ($1, $2, $3, $4, 'active')",
+            "INSERT INTO users (tenant_id, id, email, password_hash, status, is_tenant_superadmin) VALUES ($1, $2, $3, $4, 'active', $5)",
             admin))
         {
-            user.Parameters.AddWithValue(tenantId);
+            user.Parameters.AddWithValue(tenant);
             user.Parameters.AddWithValue(id);
             user.Parameters.AddWithValue(email);
             user.Parameters.AddWithValue(PasswordHasher.Hash("correct-password-1"));
+            user.Parameters.AddWithValue(isTenantSuperadmin);
             await user.ExecuteNonQueryAsync();
         }
 
@@ -142,7 +157,7 @@ public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Progr
             "INSERT INTO user_directory (email, tenant_id, user_id) VALUES ($1, $2, $3)", admin))
         {
             directory.Parameters.AddWithValue(email);
-            directory.Parameters.AddWithValue(tenantId);
+            directory.Parameters.AddWithValue(tenant);
             directory.Parameters.AddWithValue(id);
             await directory.ExecuteNonQueryAsync();
         }
@@ -184,7 +199,8 @@ public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Progr
     [Fact]
     public async Task Bootstrap_FirstSetAllowed_ThenOnlyManageUsersMayAdminister()
     {
-        // No permission sets exist yet, so the first user may create one.
+        // No permission sets exist yet, so the tenant superadmin may
+        // create the first one (first-admin bootstrap).
         var createSet = Authenticated(HttpMethod.Post, "/api/security/permission-sets", token);
         createSet.Content = JsonContent.Create(new { name = "First Profile", description = "", isBaseProfile = true });
         using var create = await client.SendAsync(createSet);
@@ -199,9 +215,38 @@ public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Progr
     }
 
     [Fact]
+    public async Task Bootstrap_OrdinaryUserMayNotAdminister()
+    {
+        // A brand-new tenant where nobody holds manage_users yet: an
+        // ordinary signed-in user still gets 403 — the bootstrap is
+        // for the tenant superadmin only, so a second user cannot
+        // make themself admin.
+        var freshTenantId = Guid.NewGuid();
+        extraTenantIds.Add(freshTenantId);
+        var ordinaryUserId = Guid.NewGuid();
+        var superadminUserId = Guid.NewGuid();
+        await using var admin = await OpenAdminConnectionAsync();
+        await CreateUserInTenantAsync(admin, freshTenantId, ordinaryUserId, "fresh-ordinary@example.com");
+        await CreateUserInTenantAsync(admin, freshTenantId, superadminUserId, "fresh-superadmin@example.com", isTenantSuperadmin: true);
+        var ordinaryToken = await LoginAsync("fresh-ordinary@example.com");
+        var superadminToken = await LoginAsync("fresh-superadmin@example.com");
+
+        var denied = Authenticated(HttpMethod.Post, "/api/security/permission-sets", ordinaryToken);
+        denied.Content = JsonContent.Create(new { name = "Should Fail", description = "", isBaseProfile = true });
+        using var forbidden = await client.SendAsync(denied);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        // The tenant superadmin may create the first set.
+        var allowed = Authenticated(HttpMethod.Post, "/api/security/permission-sets", superadminToken);
+        allowed.Content = JsonContent.Create(new { name = "First Profile", description = "", isBaseProfile = true });
+        using var created = await client.SendAsync(allowed);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+    }
+
+    [Fact]
     public async Task AdminFlow_GrantManageUsersThenCreateRole()
     {
-        // Bootstrap: create the first base profile.
+        // Bootstrap: the tenant superadmin creates the first base profile.
         var createSet = Authenticated(HttpMethod.Post, "/api/security/permission-sets", token);
         createSet.Content = JsonContent.Create(new { name = "Admin Profile", description = "", isBaseProfile = true });
         using var created = await client.SendAsync(createSet);
@@ -210,7 +255,8 @@ public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Progr
         var setId = createdBody!["id"]!.ToString()!;
 
         // Nobody holds manage_users yet, so the bootstrap is still
-        // open: the first user may grant themself manage_users.
+        // open for the tenant superadmin: they may grant themself
+        // manage_users.
         var grant = Authenticated(HttpMethod.Put, $"/api/security/permission-sets/{setId}/system/manage_users", token);
         grant.Content = JsonContent.Create(new { granted = true });
         using var granted = await client.SendAsync(grant);

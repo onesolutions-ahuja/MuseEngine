@@ -10,11 +10,12 @@ namespace Platform.Modules.Security;
 /// Module 4 endpoints. Every call needs a platform token (the same
 /// token login returns); the tenant and user always come from that
 /// token, never from the request body. Admin calls also need the
-/// <c>manage_users</c> system permission — except for the bootstrap:
-/// until anyone in the tenant holds manage_users, the first user may
-/// create the first base profile and grant themself manage_users,
-/// because there is nobody who could hold the permission yet. As soon
-/// as one holder exists, that path closes.
+/// <c>manage_users</c> system permission — except for the first-admin
+/// bootstrap: until anyone in the tenant holds manage_users, only
+/// the tenant superadmin (auto-created with the tenant) may create
+/// the first base profile and grant themself manage_users. Any other
+/// signed-in user is refused, so a second user cannot make themself
+/// admin. As soon as one holder exists, that path closes.
 /// </summary>
 public static class SecurityEndpoints
 {
@@ -253,10 +254,13 @@ public static class SecurityEndpoints
     }
 
     /// <summary>
-    /// Admin gate: the caller needs manage_users — unless the tenant
-    /// has no permission sets at all yet (bootstrap: the first user
+    /// Admin gate: the caller needs manage_users — unless nobody in
+    /// the tenant holds it yet and the caller is the tenant
+    /// superadmin (first-admin bootstrap: the tenant superadmin
     /// creates the first base profile, because nobody could hold the
-    /// permission yet). Returns null when the caller may not proceed.
+    /// permission yet). Any other signed-in user is refused even
+    /// while nobody holds it. Returns null when the caller may not
+    /// proceed.
     /// </summary>
     internal static async Task<TenantContext?> RequireAdminAsync(HttpRequest request, IPermissionService permissions, ILoginService login)
     {
@@ -272,12 +276,13 @@ public static class SecurityEndpoints
             return tenant;
         }
 
-        // Bootstrap: the tenant has no permission sets at all yet, or
-        // nobody holds manage_users yet, so nobody could hold the
-        // permission. The first user creates the first base profile and
-        // grants themself manage_users; as soon as one holder exists,
-        // this path closes and only manage_users holders get through.
-        if (!await permissions.HasAnyManageUsersHolderAsync(tenant))
+        // Bootstrap: nobody holds manage_users yet, so nobody could
+        // hold the permission. Only the tenant superadmin may use
+        // this path, to create the first base profile and grant
+        // themself manage_users; as soon as one holder exists, this
+        // path closes and only manage_users holders get through.
+        if (!await permissions.HasAnyManageUsersHolderAsync(tenant)
+            && await permissions.IsTenantSuperadminAsync(tenant))
         {
             return tenant;
         }

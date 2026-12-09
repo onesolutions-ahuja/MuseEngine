@@ -14,18 +14,24 @@ namespace Platform.Modules.Studio;
 /// Module 3 endpoints: App Studio backend.
 /// Every call needs a platform token (the same token login returns);
 /// the tenant and user always come from that token, never from the
-/// request body.
+/// request body. The one exception is the data endpoint a published
+/// app calls, POST /api/studio/resolve, which also accepts an app
+/// token (audience "app", up to 1 week) — and answers a batch of
+/// paths in one call as well as one path.
 /// <para/>
 /// - Creating, saving and changing settings needs manage_apps
-///   (bootstrap: until anyone in the tenant holds it, the first user
-///   may, so the first admin can be set up — same shape as the Store).
+///   (first-admin bootstrap: until anyone in the tenant holds it,
+///   only the tenant superadmin may, so the first admin can be set
+///   up — same shape as the Store).
 /// - Publishing needs publish_apps (same bootstrap).
 /// - Save never blocks: it returns the version with its diagnostics.
 ///   Publish blocks broken links, incomplete formulas and code errors
 ///   with a 409 that lists the diagnostics. Publish only starts a job
 ///   for the Publish Worker; it never marks a version live itself.
 /// - Images are references only (assets-library URL or an @ field).
-///   No endpoint accepts image bytes.
+///   Studio itself never accepts image bytes — uploads go to the
+///   Assets library (POST /api/assets), and the design holds the
+///   /api/assets/{id} URL.
 /// - The Data Resolver is exposed for preview and for the publish
 ///   check: POST /api/studio/resolve reads one @ value for one record,
 ///   POST /api/studio/check-path checks one @ path.
@@ -190,14 +196,41 @@ public static class StudioEndpoints
             }));
 
         studio.MapPost("/resolve", async (HttpRequest request, JsonElement body, IDataResolver dataResolver, ILoginService login) =>
-            await RunAsync(request, login, async tenant =>
+            await RunAppDataAsync(request, login, body, async (tenant, _) =>
             {
-                var path = RequiredString(body, "path");
                 Guid? recordId = body.TryGetProperty("recordId", out var record)
                     && record.ValueKind == JsonValueKind.String
                     && Guid.TryParse(record.GetString(), out var parsed)
                     ? parsed
                     : null;
+
+                // Batch shape: { "paths": ["@sale.total", ...] } —
+                // one call for a whole page, answered as one value per
+                // path, each in the same shape as the single-path
+                // answer below. The single-path shape is unchanged.
+                if (body.TryGetProperty("paths", out var pathsElement)
+                    && pathsElement.ValueKind == JsonValueKind.Array)
+                {
+                    var paths = new List<string>();
+                    foreach (var item in pathsElement.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.String
+                            || string.IsNullOrWhiteSpace(item.GetString()))
+                        {
+                            throw new InvalidOperationException("The request body 'paths' must be a list of @ path strings.");
+                        }
+                        paths.Add(item.GetString()!);
+                    }
+                    var values = await dataResolver.ResolveManyAsync(tenant, paths, recordId);
+                    return Results.Ok(new
+                    {
+                        values = values.ToDictionary(
+                            kv => kv.Key,
+                            kv => (object)new { path = kv.Key, value = kv.Value }),
+                    });
+                }
+
+                var path = RequiredString(body, "path");
                 var value = await dataResolver.ResolveValueAsync(tenant, path, recordId);
                 return Results.Ok(new { path, value });
             }));
@@ -417,6 +450,104 @@ public static class StudioEndpoints
         return claims is null
             ? null
             : new TenantContext(claims.TenantId, claims.UserId, claims.Audience);
+    }
+
+    /// <summary>
+    /// App-data auth, for the endpoints a published app calls
+    /// (/api/studio/resolve): a platform token OR an app token. An
+    /// app token's own expiry is enforced by its validation (up to 1
+    /// week, even though the platform token is 4 hours); a platform
+    /// token still expires after 4 hours. Returns the tenant and, for
+    /// an app token, the slug it was issued for — null for a platform
+    /// token, which is not bound to one app.
+    /// </summary>
+    private static async Task<(TenantContext Tenant, string? AppSlug)?> AuthenticateAppDataAsync(HttpRequest request, ILoginService login)
+    {
+        if (!request.Headers.TryGetValue("Authorization", out var values))
+        {
+            return null;
+        }
+
+        var header = values.ToString();
+        const string prefix = "Bearer ";
+        if (!header.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var token = header[prefix.Length..].Trim();
+        var platform = await login.ValidateTokenAsync(token);
+        if (platform is not null)
+        {
+            return (new TenantContext(platform.TenantId, platform.UserId, platform.Audience), null);
+        }
+
+        var app = await login.ValidateAppTokenAsync(token);
+        if (app is not null)
+        {
+            return (new TenantContext(app.TenantId, app.UserId, IPlatformTokenService.AppAudience), app.AppSlug);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Runs an app-data handler with the tenant from a platform or an
+    /// app token, with the same error mapping as <see cref="RunAsync"/>.
+    /// When the caller declares which app it is (body "appSlug") and
+    /// authenticated with an app token, the slug must be the token's
+    /// own slug: an app token for another app is refused with 401.
+    /// </summary>
+    private static async Task<IResult> RunAppDataAsync(HttpRequest request, ILoginService login, JsonElement body, Func<TenantContext, string?, Task<IResult>> handler)
+    {
+        var authenticated = await AuthenticateAppDataAsync(request, login);
+        if (authenticated is null)
+        {
+            return Results.Unauthorized();
+        }
+
+        var (tenant, appSlug) = authenticated.Value;
+        if (appSlug is not null
+            && body.ValueKind == JsonValueKind.Object
+            && body.TryGetProperty("appSlug", out var declared)
+            && declared.ValueKind == JsonValueKind.String
+            && !string.Equals(declared.GetString(), appSlug, StringComparison.Ordinal))
+        {
+            return Results.Unauthorized();
+        }
+
+        try
+        {
+            return await handler(tenant, appSlug);
+        }
+        catch (PermissionDeniedException ex)
+        {
+            return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status403Forbidden);
+        }
+        catch (StudioPublishBlockedException ex)
+        {
+            return Results.Json(new
+            {
+                error = ex.Message,
+                diagnostics = ex.Diagnostics.Select(ToDiagnosticJson),
+            }, statusCode: StatusCodes.Status409Conflict);
+        }
+        catch (StudioConflictException ex)
+        {
+            return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status409Conflict);
+        }
+        catch (DataResolverException ex)
+        {
+            return Results.BadRequest(new { error = ex.Message });
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("was not found", StringComparison.Ordinal))
+        {
+            return Results.Json(new { error = ex.Message }, statusCode: StatusCodes.Status404NotFound);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Results.BadRequest(new { error = ex.Message });
+        }
     }
 
     private static object ToAppJson(StudioApp app) => new

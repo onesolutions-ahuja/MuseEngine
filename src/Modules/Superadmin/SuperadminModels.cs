@@ -42,7 +42,7 @@ public sealed record BootstrapResult(
     string TemporaryPassword,
     bool MustChangePassword);
 
-/// <summary>What a tenant superadmin password reset returns. The temporary password is only included when the default was used.</summary>
+/// <summary>What a tenant superadmin password reset returns. The temporary password is only included when a fresh one was generated (no new password was supplied).</summary>
 public sealed record PasswordResetResult(
     string Email,
     string? TemporaryPassword,

@@ -26,13 +26,14 @@ namespace Platform.Modules.Store;
 /// as a new, not-live version the tenant can adopt or ignore.
 /// <para/>
 /// Permissions: publishing needs manage_store, installing and editing
-/// need manage_apps. Both use the Module 4 bootstrap: until anyone in
-/// the tenant holds the permission, any signed-in user may do it, so
-/// the first admin can be set up. Data upsert also needs object
-/// permissions on the required objects; on a tenant with no permission
-/// sets at all, install creates a "Tenant Admin" base profile for the
-/// installer and grants it full access to the required objects, so
-/// the first install works out of the box.
+/// need manage_apps. Both use the Module 4 first-admin bootstrap:
+/// until anyone in the tenant holds the permission, only the tenant
+/// superadmin may do it, so the first admin can be set up. Data upsert
+/// also needs object permissions on the required objects; on a tenant
+/// with no permission sets at all, install creates a "Tenant Admin"
+/// base profile for the installer and grants it full access to the
+/// required objects, so the first install works out of the box — but
+/// only when the installer is the tenant superadmin.
 /// </summary>
 public interface IStoreService
 {
@@ -395,10 +396,20 @@ public sealed class StoreService : IStoreService
             return;
         }
 
-        // No permission sets at all: this is first setup. Create a base
-        // profile for the installer with full access to the required
-        // objects, so the data upsert below can run. As soon as sets
-        // exist, this path never runs again.
+        // No permission sets at all: this is first setup. Only the
+        // tenant superadmin may create the first base profile for the
+        // installer — an ordinary signed-in user must never be able
+        // to grant themself full access to the installed app's
+        // objects. (Install already passed RequireAppAdminAsync, so
+        // this is defence in depth.)
+        if (!await permissions.IsTenantSuperadminAsync(tenant, cancellationToken))
+        {
+            throw new PermissionDeniedException("Only the tenant superadmin can set up the first permissions for an install.");
+        }
+
+        // Create a base profile for the installer with full access to
+        // the required objects, so the data upsert below can run. As
+        // soon as sets exist, this path never runs again.
         var setId = await permissions.CreatePermissionSetAsync(tenant, "Tenant Admin",
             "Created on the first Store install so the installer can use the installed app's objects.",
             isBaseProfile: true, cancellationToken);
@@ -460,7 +471,8 @@ public sealed class StoreService : IStoreService
         {
             return;
         }
-        if (!await permissions.HasAnySystemPermissionHolderAsync(tenant, "manage_store", cancellationToken))
+        if (!await permissions.HasAnySystemPermissionHolderAsync(tenant, "manage_store", cancellationToken)
+            && await permissions.IsTenantSuperadminAsync(tenant, cancellationToken))
         {
             return;
         }
@@ -474,7 +486,8 @@ public sealed class StoreService : IStoreService
         {
             return;
         }
-        if (!await permissions.HasAnySystemPermissionHolderAsync(tenant, "manage_apps", cancellationToken))
+        if (!await permissions.HasAnySystemPermissionHolderAsync(tenant, "manage_apps", cancellationToken)
+            && await permissions.IsTenantSuperadminAsync(tenant, cancellationToken))
         {
             return;
         }

@@ -15,12 +15,14 @@ namespace Platform.Modules.Metadata;
 /// always come from that token, never from the request body.
 /// <para/>
 /// Admin calls (create objects, fields, field sets) need the
-/// <c>manage_objects</c> system permission — except for the bootstrap:
-/// until the tenant has any permission sets at all, the first user may
-/// set up objects, because there is nobody who could hold the
-/// permission yet. As soon as one permission set exists, that path
-/// closes. Record calls are checked by the metadata service against
-/// the object and field permissions (Module 4), in the data layer.
+/// <c>manage_objects</c> system permission — except for the
+/// first-admin bootstrap: until anyone in the tenant holds
+/// manage_objects, only the tenant superadmin (auto-created with the
+/// tenant) may set up objects, because there is nobody who could
+/// hold the permission yet. Any other signed-in user is refused.
+/// As soon as someone holds it, only holders get through. Record
+/// calls are checked by the metadata service against the object and
+/// field permissions (Module 4), in the data layer.
 /// </summary>
 public static class MetadataEndpoints
 {
@@ -348,12 +350,15 @@ public static class MetadataEndpoints
 
     /// <summary>
     /// Metadata admin gate: the caller needs manage_objects — unless
-    /// nobody in the tenant holds manage_objects yet (bootstrap: the
-    /// first user sets up objects, because nobody could hold the
-    /// permission yet). As soon as someone holds it, only holders
-    /// get through. This matches the Module 4 security bootstrap
-    /// (manage_users), and it means creating an ordinary permission
-    /// set for record access cannot lock object management out.
+    /// nobody in the tenant holds manage_objects yet and the caller
+    /// is the tenant superadmin (first-admin bootstrap: the tenant
+    /// superadmin sets up objects, because nobody could hold the
+    /// permission yet). Any other signed-in user is refused even
+    /// while nobody holds it. As soon as someone holds it, only
+    /// holders get through. This matches the Module 4 security
+    /// bootstrap (manage_users), and it means creating an ordinary
+    /// permission set for record access cannot lock object
+    /// management out.
     /// </summary>
     private static async Task<bool> IsMetadataAdminAsync(TenantContext tenant, IPermissionService permissions)
     {
@@ -363,7 +368,8 @@ public static class MetadataEndpoints
             return true;
         }
 
-        return !await permissions.HasAnyManageObjectsHolderAsync(tenant);
+        return !await permissions.HasAnyManageObjectsHolderAsync(tenant)
+            && await permissions.IsTenantSuperadminAsync(tenant);
     }
 
     private static object ToObjectJson(ObjectDefinition definition) => new

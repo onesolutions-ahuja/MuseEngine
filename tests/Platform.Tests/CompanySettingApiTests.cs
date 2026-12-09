@@ -48,6 +48,7 @@ public sealed class CompanySettingApiTests : IClassFixture<WebApplicationFactory
     {
         Environment.SetEnvironmentVariable("DATABASE_URL", AppConnectionString);
         Environment.SetEnvironmentVariable("MUSEENGINE_TOKEN_SIGNING_KEY", TestSigningKey);
+        Environment.SetEnvironmentVariable("MUSEENGINE_KEY_VAULT_KEY", "test-key-vault-key-that-is-long-enough-123456");
         this.factory = factory;
         client = factory.CreateClient();
     }

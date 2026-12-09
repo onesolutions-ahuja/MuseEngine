@@ -23,7 +23,6 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
     private const string AppRolePassword = "museengine_test_app";
     private const string TestSigningKey = "test-signing-key-that-is-long-enough-123456";
     private const string SupportEmail = "support@unesolutions.co.uk";
-    private const string TemporaryPassword = "temp1234";
     private const string NewSupportPassword = "support-new-password-1";
     private const string NewTenantPassword = "tenant-new-password-1";
 
@@ -49,11 +48,16 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
     private readonly List<Guid> createdTenantIds = [];
     private Guid platformTenantId;
     private string platformToken = "";
+    private string bootstrapTemporaryPassword = "";
 
     public SuperadminApiTests(WebApplicationFactory<Program> factory)
     {
         Environment.SetEnvironmentVariable("DATABASE_URL", AppConnectionString);
         Environment.SetEnvironmentVariable("MUSEENGINE_TOKEN_SIGNING_KEY", TestSigningKey);
+        Environment.SetEnvironmentVariable("MUSEENGINE_KEY_VAULT_KEY", "test-key-vault-key-that-is-long-enough-123456");
+        // Bootstrap is off by default: enable it for this test class,
+        // which bootstraps once per test in InitializeAsync.
+        Environment.SetEnvironmentVariable("MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP", "true");
         this.factory = factory;
         client = factory.CreateClient();
     }
@@ -103,10 +107,11 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
         Assert.Equal(HttpStatusCode.Created, bootstrap.StatusCode);
         var bootstrapBody = await bootstrap.Content.ReadFromJsonAsync<Dictionary<string, object>>();
         platformTenantId = Guid.Parse(bootstrapBody!["tenantId"]!.ToString()!);
+        bootstrapTemporaryPassword = bootstrapBody!["temporaryPassword"]!.ToString()!;
         createdTenantIds.Add(platformTenantId);
 
         using var change = await client.PostAsJsonAsync("/api/login/change-password",
-            new { email = SupportEmail, currentPassword = TemporaryPassword, newPassword = NewSupportPassword });
+            new { email = SupportEmail, currentPassword = bootstrapTemporaryPassword, newPassword = NewSupportPassword });
         Assert.Equal(HttpStatusCode.OK, change.StatusCode);
 
         platformToken = await LoginAsync(SupportEmail, NewSupportPassword);
@@ -149,6 +154,35 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
     }
 
     [Fact]
+    public async Task Bootstrap_DisabledByDefault_Returns403()
+    {
+        // Bootstrap is off unless MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP
+        // is "true": with the flag off, the endpoint refuses before
+        // it even looks at whether a platform superadmin exists.
+        try
+        {
+            Environment.SetEnvironmentVariable("MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP", "false");
+            using var response = await client.PostAsync("/api/admin/bootstrap", null);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP", "true");
+        }
+    }
+
+    [Fact]
+    public async Task Bootstrap_OldDefaultPassword_DoesNotWork()
+    {
+        // "temp1234" was the old shared default temporary password.
+        // It must never sign anyone in.
+        using var refused = await client.PostAsJsonAsync("/api/login/step2",
+            new { email = SupportEmail, password = "temp1234" });
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.DoesNotContain("Password change required", await refused.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task ListTenants_PlatformAdmin_SeesPlatformTenant()
     {
         using var response = await client.SendAsync(Authenticated(HttpMethod.Get, "/api/admin/tenants", platformToken));
@@ -172,7 +206,11 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
         Assert.Equal("meta", created.Slug);
         Assert.Equal("meta@unesolutions.co.uk", created.PlatformEmail);
         Assert.Equal("superadmin@meta", created.SuperadminEmail);
-        Assert.Equal(TemporaryPassword, created.TemporaryPassword);
+        // A fresh random temporary password: 16 letters and digits,
+        // never the old shared default.
+        Assert.Equal(16, created.TemporaryPassword.Length);
+        Assert.All(created.TemporaryPassword, c => Assert.True(char.IsLetterOrDigit(c)));
+        Assert.NotEqual("temp1234", created.TemporaryPassword);
 
         using var detail = await client.SendAsync(Authenticated(HttpMethod.Get, $"/api/admin/tenants/{created.Id}", platformToken));
         Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
@@ -187,13 +225,13 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
 
         // The temporary password does not sign in.
         using var refused = await client.PostAsJsonAsync("/api/login/step2",
-            new { email = "superadmin@northwind", password = TemporaryPassword });
+            new { email = "superadmin@northwind", password = created.TemporaryPassword });
         Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
         Assert.Contains("Password change required", await refused.Content.ReadAsStringAsync());
 
         // Change it, then sign in.
         using var change = await client.PostAsJsonAsync("/api/login/change-password",
-            new { email = "superadmin@northwind", currentPassword = TemporaryPassword, newPassword = NewTenantPassword });
+            new { email = "superadmin@northwind", currentPassword = created.TemporaryPassword, newPassword = NewTenantPassword });
         Assert.Equal(HttpStatusCode.OK, change.StatusCode);
         var tenantToken = await LoginAsync("superadmin@northwind", NewTenantPassword);
 
@@ -210,7 +248,7 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
     public async Task TenantSuperadmin_CannotCreateTenants()
     {
         var created = await CreateTenantAsync("Blue River Ltd", null);
-        var tenantToken = await SignInTenantSuperadminAsync("superadmin@blue");
+        var tenantToken = await SignInTenantSuperadminAsync("superadmin@blue", created.TemporaryPassword);
 
         var request = Authenticated(HttpMethod.Post, "/api/admin/tenants", tenantToken);
         request.Content = JsonContent.Create(new { name = "Another Ltd" });
@@ -240,13 +278,20 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
     public async Task ResetPassword_ByPlatformAdmin_RestoresTemporaryPassword()
     {
         var created = await CreateTenantAsync("Harbor Lights", null);
-        await SignInTenantSuperadminAsync("superadmin@harbor");
+        await SignInTenantSuperadminAsync("superadmin@harbor", created.TemporaryPassword);
 
         var request = Authenticated(HttpMethod.Post, $"/api/admin/tenants/{created.Id}/superadmin/reset-password", platformToken);
         request.Content = JsonContent.Create(new { });
         using var reset = await client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
-        Assert.Contains(TemporaryPassword, await reset.Content.ReadAsStringAsync());
+        var resetBody = await reset.Content.ReadFromJsonAsync<Dictionary<string, object>>();
+        var resetTemporaryPassword = resetBody!["temporaryPassword"]!.ToString()!;
+        // A fresh random temporary password, not the one the user was
+        // created with and never the old shared default.
+        Assert.Equal(16, resetTemporaryPassword.Length);
+        Assert.All(resetTemporaryPassword, c => Assert.True(char.IsLetterOrDigit(c)));
+        Assert.NotEqual("temp1234", resetTemporaryPassword);
+        Assert.NotEqual(created.TemporaryPassword, resetTemporaryPassword);
 
         // The old password no longer works; the temporary one does,
         // but only as far as "change your password".
@@ -254,7 +299,7 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
             new { email = "superadmin@harbor", password = NewTenantPassword });
         Assert.Equal(HttpStatusCode.Unauthorized, oldLogin.StatusCode);
         using var tempLogin = await client.PostAsJsonAsync("/api/login/step2",
-            new { email = "superadmin@harbor", password = TemporaryPassword });
+            new { email = "superadmin@harbor", password = resetTemporaryPassword });
         Assert.Equal(HttpStatusCode.Unauthorized, tempLogin.StatusCode);
         Assert.Contains("Password change required", await tempLogin.Content.ReadAsStringAsync());
     }
@@ -268,7 +313,7 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
         Assert.Equal(HttpStatusCode.OK, deleted.StatusCode);
 
         using var login = await client.PostAsJsonAsync("/api/login/step2",
-            new { email = "superadmin@delete", password = TemporaryPassword });
+            new { email = "superadmin@delete", password = created.TemporaryPassword });
         Assert.Equal(HttpStatusCode.Unauthorized, login.StatusCode);
         Assert.DoesNotContain("Password change required", await login.Content.ReadAsStringAsync());
 
@@ -309,10 +354,10 @@ public sealed class SuperadminApiTests : IClassFixture<WebApplicationFactory<Pro
             body["temporaryPassword"]!.ToString()!);
     }
 
-    private async Task<string> SignInTenantSuperadminAsync(string email)
+    private async Task<string> SignInTenantSuperadminAsync(string email, string temporaryPassword)
     {
         using var change = await client.PostAsJsonAsync("/api/login/change-password",
-            new { email, currentPassword = TemporaryPassword, newPassword = NewTenantPassword });
+            new { email, currentPassword = temporaryPassword, newPassword = NewTenantPassword });
         Assert.Equal(HttpStatusCode.OK, change.StatusCode);
         return await LoginAsync(email, NewTenantPassword);
     }

@@ -155,8 +155,9 @@ public static class AppSwitcherEndpoints
     /// <summary>
     /// Admin gate, mirroring SecurityEndpoints.RequireAdminAsync: the
     /// caller needs manage_users — unless nobody in the tenant holds
-    /// it yet (bootstrap: the first user sets up the first admin,
-    /// because nobody could hold the permission yet).
+    /// it yet and the caller is the tenant superadmin (first-admin
+    /// bootstrap). Any other signed-in user is refused even while
+    /// nobody holds it.
     /// </summary>
     internal static async Task<TenantContext?> RequireAdminAsync(HttpRequest request, IPermissionService permissions, ILoginService login)
     {
@@ -172,7 +173,8 @@ public static class AppSwitcherEndpoints
             return tenant;
         }
 
-        if (!await permissions.HasAnyManageUsersHolderAsync(tenant))
+        if (!await permissions.HasAnyManageUsersHolderAsync(tenant)
+            && await permissions.IsTenantSuperadminAsync(tenant))
         {
             return tenant;
         }

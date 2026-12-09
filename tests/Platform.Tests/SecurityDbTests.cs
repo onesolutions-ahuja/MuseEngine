@@ -332,6 +332,74 @@ public sealed class SecurityDbTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task IsTenantSuperadmin_TrueOnlyForTenantSuperadmin()
+    {
+        var service = Service();
+
+        // The test user is ordinary.
+        Assert.False(await service.IsTenantSuperadminAsync(Context));
+
+        // A second user flagged as the tenant superadmin is.
+        var superadminId = Guid.NewGuid();
+        await using var admin = await OpenAdminConnectionAsync();
+        await using (var user = new NpgsqlCommand(
+            "INSERT INTO users (tenant_id, id, email, password_hash, status, is_tenant_superadmin) VALUES ($1, $2, $3, $4, 'active', true)",
+            admin))
+        {
+            user.Parameters.AddWithValue(tenantId);
+            user.Parameters.AddWithValue(superadminId);
+            user.Parameters.AddWithValue("security-superadmin@example.com");
+            user.Parameters.AddWithValue(PasswordHasher.Hash("correct-password-1"));
+            await user.ExecuteNonQueryAsync();
+        }
+        var superadminContext = new TenantContext(tenantId, superadminId, TenantContext.PlatformAudience);
+        Assert.True(await service.IsTenantSuperadminAsync(superadminContext));
+
+        // A superadmin flag in another tenant does not leak: the same
+        // user id, flagged as superadmin in a different tenant, is
+        // still not this tenant's superadmin.
+        var otherTenantId = Guid.NewGuid();
+        try
+        {
+            await using (var tenant = new NpgsqlCommand(
+                "INSERT INTO tenants (id, name) VALUES ($1, $2)", admin))
+            {
+                tenant.Parameters.AddWithValue(otherTenantId);
+                tenant.Parameters.AddWithValue("Other Tenant");
+                await tenant.ExecuteNonQueryAsync();
+            }
+            await using (var user = new NpgsqlCommand(
+                "INSERT INTO users (tenant_id, id, email, password_hash, status, is_tenant_superadmin) VALUES ($1, $2, $3, $4, 'active', true)",
+                admin))
+            {
+                user.Parameters.AddWithValue(otherTenantId);
+                user.Parameters.AddWithValue(userId);
+                user.Parameters.AddWithValue("security-user@example.com");
+                user.Parameters.AddWithValue(PasswordHasher.Hash("correct-password-1"));
+                await user.ExecuteNonQueryAsync();
+            }
+            Assert.False(await service.IsTenantSuperadminAsync(Context));
+        }
+        finally
+        {
+            // One statement per command: Npgsql 9 refuses several
+            // statements in one parameterized command (42601).
+            await using (var deleteUsers = new NpgsqlCommand(
+                "DELETE FROM users WHERE tenant_id = $1", admin))
+            {
+                deleteUsers.Parameters.AddWithValue(otherTenantId);
+                await deleteUsers.ExecuteNonQueryAsync();
+            }
+            await using (var deleteTenant = new NpgsqlCommand(
+                "DELETE FROM tenants WHERE id = $1", admin))
+            {
+                deleteTenant.Parameters.AddWithValue(otherTenantId);
+                await deleteTenant.ExecuteNonQueryAsync();
+            }
+        }
+    }
+
     private async Task<NpgsqlConnection> OpenAdminConnectionAsync()
     {
         var connection = new NpgsqlConnection(AdminConnectionString);

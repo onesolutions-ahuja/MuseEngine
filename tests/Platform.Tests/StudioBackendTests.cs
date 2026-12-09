@@ -272,13 +272,28 @@ public sealed class StudioBackendTests
     }
 
     [Fact]
-    public void Versioning_Rotation_AtNineEditedVersions()
+    public void Versioning_Rotation_AtTenEditedVersions()
     {
-        Assert.False(StudioVersioning.NeedsRotation(8));
-        Assert.True(StudioVersioning.NeedsRotation(9));
+        Assert.False(StudioVersioning.NeedsRotation(9));
         Assert.True(StudioVersioning.NeedsRotation(10));
+        Assert.True(StudioVersioning.NeedsRotation(11));
         Assert.Equal(0, StudioVersioning.ProtectedVersion);
-        Assert.Equal(10, StudioVersioning.MaxVersions);
+        Assert.Equal(11, StudioVersioning.MaxVersions);
+        Assert.Equal(10, StudioVersioning.MaxEditedVersions);
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(10, true)]
+    [InlineData(11, false)]
+    [InlineData(-1, false)]
+    public void Versioning_PublishableVersions_AreV0ToV10(int versionNo, bool expected)
+    {
+        // Version 0 is the first publish (it goes live, like the
+        // Store's install); later publishes are v1 to v10. Anything
+        // else is not a version this app has.
+        Assert.Equal(expected, StudioVersioning.IsPublishableVersion(versionNo));
     }
 
     [Theory]

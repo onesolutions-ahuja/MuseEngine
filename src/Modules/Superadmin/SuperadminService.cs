@@ -43,9 +43,10 @@ public interface ISuperadminService
 
     /// <summary>
     /// Creates a tenant and auto-creates its tenant superadmin
-    /// (superadmin@&lt;slug&gt;, or the admin email supplied, on the
-    /// temporary password temp1234). The tenant also gets its platform
-    /// email, &lt;slug&gt;@unesolutions.co.uk.
+    /// (superadmin@&lt;slug&gt;, or the admin email supplied, on a
+    /// freshly generated temporary password, returned once in the
+    /// result). The tenant also gets its platform email,
+    /// &lt;slug&gt;@unesolutions.co.uk.
     /// </summary>
     Task<CreatedTenant> CreateTenantAsync(TenantContext caller, string name, string? plan, string? adminEmail, CancellationToken cancellationToken = default);
 
@@ -64,9 +65,12 @@ public interface ISuperadminService
 
     /// <summary>
     /// The platform superadmin changes a tenant superadmin's
-    /// password. The new password is temporary: the tenant superadmin
-    /// must change it on first login. The platform tenant's own
-    /// superadmin uses change-password instead.
+    /// password. With no new password given, a fresh random temporary
+    /// password is generated and returned once in the result; with
+    /// one given, that password is used instead and is not returned.
+    /// Either way the tenant superadmin must change it on first
+    /// login. The platform tenant's own superadmin uses
+    /// change-password instead.
     /// </summary>
     Task<PasswordResetResult> ResetTenantSuperadminPasswordAsync(TenantContext caller, Guid tenantId, string? newPassword, CancellationToken cancellationToken = default);
 }
@@ -101,9 +105,14 @@ public sealed class SuperadminService : ISuperadminService
         }
 
         var platformTenantId = await GetOrCreatePlatformTenantAsync(admin, cancellationToken);
+        // A fresh random temporary password, returned once in the
+        // result. There is no shared default: the caller must hand it
+        // to the support user over a safe channel.
+        var temporaryPassword = PasswordHasher.GenerateTemporaryPassword();
         var supportUserId = await CreateUserInTenantAsync(
             platformTenantId,
             SuperadminConstants.SupportEmail,
+            temporaryPassword,
             isTenantSuperadmin: false,
             auditUserId: Guid.Empty,
             cancellationToken);
@@ -132,7 +141,7 @@ public sealed class SuperadminService : ISuperadminService
             platformTenantId,
             supportUserId,
             SuperadminConstants.SupportEmail,
-            SuperadminConstants.DefaultTemporaryPassword,
+            temporaryPassword,
             MustChangePassword: true);
     }
 
@@ -222,8 +231,11 @@ public sealed class SuperadminService : ISuperadminService
 
         try
         {
+            // A fresh random temporary password, returned once in the
+            // result. There is no shared default.
+            var temporaryPassword = PasswordHasher.GenerateTemporaryPassword();
             var superadminUserId = await CreateUserInTenantAsync(
-                tenantId, superadminEmail, isTenantSuperadmin: true, auditUserId: caller.UserId, cancellationToken);
+                tenantId, superadminEmail, temporaryPassword, isTenantSuperadmin: true, auditUserId: caller.UserId, cancellationToken);
 
             var tenantCaller = new TenantContext(tenantId, superadminUserId, TenantContext.PlatformAudience);
             var setId = await permissions.CreatePermissionSetAsync(
@@ -252,7 +264,7 @@ public sealed class SuperadminService : ISuperadminService
                 platformEmail,
                 "active",
                 superadminEmail,
-                SuperadminConstants.DefaultTemporaryPassword,
+                temporaryPassword,
                 MustChangePassword: true);
         }
         catch
@@ -342,8 +354,9 @@ public sealed class SuperadminService : ISuperadminService
 
         // Every user in the tenant is disabled, so nobody can log in
         // any more. The explicit tenant filter matters as well as RLS:
-        // local dev runs the API as the postgres superuser, and a
-        // superuser bypasses RLS.
+        // it is defence in depth on top of the startup guard, which
+        // refuses to run the API as a database superuser (a superuser
+        // bypasses RLS).
         await using var tenantConnection = await connectionFactory.CreateTenantConnectionAsync(
             new TenantContext(tenantId, caller.UserId, TenantContext.PlatformAudience), cancellationToken);
         await using (var disable = new NpgsqlCommand(
@@ -382,7 +395,7 @@ public sealed class SuperadminService : ISuperadminService
 
         var useDefault = string.IsNullOrWhiteSpace(newPassword);
         var temporaryPassword = useDefault
-            ? SuperadminConstants.DefaultTemporaryPassword
+            ? PasswordHasher.GenerateTemporaryPassword()
             : newPassword!.Trim();
         if (temporaryPassword.Length < PasswordHasher.MinimumLength)
         {
@@ -492,14 +505,16 @@ public sealed class SuperadminService : ISuperadminService
     }
 
     /// <summary>
-    /// Creates a user in a tenant on the temporary password, with
-    /// must_change_password set, and registers the email in
+    /// Creates a user in a tenant on the given temporary password,
+    /// with must_change_password set, and registers the email in
     /// user_directory (one email belongs to exactly one tenant).
-    /// Runs inside a tenant-scoped connection, so RLS confines the
-    /// users insert to that tenant.
+    /// The temporary password is generated fresh by the caller for
+    /// every user — there is no shared default. Runs inside a
+    /// tenant-scoped connection, so RLS confines the users insert to
+    /// that tenant.
     /// </summary>
     private async Task<Guid> CreateUserInTenantAsync(
-        Guid tenantId, string email, bool isTenantSuperadmin, Guid auditUserId, CancellationToken cancellationToken)
+        Guid tenantId, string email, string temporaryPassword, bool isTenantSuperadmin, Guid auditUserId, CancellationToken cancellationToken)
     {
         var normalizedEmail = PasswordHasher.NormalizeEmail(email);
         await using (var admin = await connectionFactory.CreateAdminConnectionAsync(cancellationToken))
@@ -523,7 +538,7 @@ public sealed class SuperadminService : ISuperadminService
             insert.Parameters.AddWithValue(tenantId);
             insert.Parameters.AddWithValue(userId);
             insert.Parameters.AddWithValue(normalizedEmail);
-            insert.Parameters.AddWithValue(PasswordHasher.Hash(SuperadminConstants.DefaultTemporaryPassword));
+            insert.Parameters.AddWithValue(PasswordHasher.Hash(temporaryPassword));
             insert.Parameters.AddWithValue(isTenantSuperadmin);
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }

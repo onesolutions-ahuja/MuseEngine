@@ -17,6 +17,33 @@ public static class PasswordHasher
     public const int DefaultIterations = 210_000;
 
     /// <summary>
+    /// A fresh temporary password: 16 random letters and digits, from
+    /// <see cref="RandomNumberGenerator"/>. Every superadmin gets
+    /// their own — there is no shared default password any more. It
+    /// is returned once, when the user is created or their password
+    /// is reset, and must be changed on first login (see
+    /// <see cref="LoginService"/>). The caller must hand it to the
+    /// user over a safe channel and never log it.
+    /// </summary>
+    public static string GenerateTemporaryPassword(int length = 16)
+    {
+        if (length < MinimumLength)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(length),
+                $"Temporary passwords are at least {MinimumLength} characters.");
+        }
+
+        const string alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        var chars = new char[length];
+        for (var i = 0; i < length; i++)
+        {
+            chars[i] = alphabet[RandomNumberGenerator.GetInt32(alphabet.Length)];
+        }
+        return new string(chars);
+    }
+
+    /// <summary>
     /// A valid-format hash of a random password. Login verifies a wrong
     /// password against this when the email does not exist, so an unknown
     /// email takes about the same time as a wrong password and no timing

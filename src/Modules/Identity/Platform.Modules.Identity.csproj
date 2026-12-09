@@ -11,4 +11,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <!-- The token tests check expiries through the internal time seam
+       (Validate with an explicit "now"); see AppTokenTests. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Platform.Tests" />
+  </ItemGroup>
+
 </Project>

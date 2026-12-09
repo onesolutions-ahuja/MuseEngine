@@ -42,6 +42,7 @@ public sealed class SuperadminDbTests : IAsyncLifetime
     private readonly List<Guid> createdTenantIds = [];
     private Guid platformTenantId;
     private Guid supportUserId;
+    private string bootstrapTemporaryPassword = "";
 
     public async Task InitializeAsync()
     {
@@ -83,6 +84,7 @@ public sealed class SuperadminDbTests : IAsyncLifetime
         var bootstrap = await SuperadminService().BootstrapPlatformAsync();
         platformTenantId = bootstrap.TenantId;
         supportUserId = bootstrap.UserId;
+        bootstrapTemporaryPassword = bootstrap.TemporaryPassword;
         createdTenantIds.Add(platformTenantId);
     }
 
@@ -192,7 +194,11 @@ public sealed class SuperadminDbTests : IAsyncLifetime
         Assert.Equal("meta", created.Slug);
         Assert.Equal("meta@unesolutions.co.uk", created.PlatformEmail);
         Assert.Equal("superadmin@meta", created.SuperadminEmail);
-        Assert.Equal("temp1234", created.TemporaryPassword);
+        // A fresh random temporary password, different for every
+        // user: 16 letters and digits, never the old shared default.
+        Assert.Equal(16, created.TemporaryPassword.Length);
+        Assert.All(created.TemporaryPassword, c => Assert.True(char.IsLetterOrDigit(c)));
+        Assert.NotEqual("temp1234", created.TemporaryPassword);
         Assert.True(created.MustChangePassword);
 
         await using var admin = await OpenAdminConnectionAsync();
@@ -222,6 +228,8 @@ public sealed class SuperadminDbTests : IAsyncLifetime
         Assert.Equal("quantum2", second.Slug);
         Assert.Equal("superadmin@quantum2", second.SuperadminEmail);
         Assert.Equal("quantum2@unesolutions.co.uk", second.PlatformEmail);
+        // Two tenants get two different temporary passwords.
+        Assert.NotEqual(first.TemporaryPassword, second.TemporaryPassword);
     }
 
     [Fact]
@@ -283,8 +291,13 @@ public sealed class SuperadminDbTests : IAsyncLifetime
     public async Task TemporaryPassword_MustBeChangedBeforeLogin()
     {
         var login = LoginService();
+
+        // The old shared default password no longer works anywhere.
+        Assert.Null(await login.AuthenticateAsync(
+            "support@unesolutions.co.uk", "temp1234"));
+
         var refused = await login.AuthenticateAsync(
-            "support@unesolutions.co.uk", SuperadminConstants.DefaultTemporaryPassword);
+            "support@unesolutions.co.uk", bootstrapTemporaryPassword);
         Assert.NotNull(refused);
         Assert.True(refused!.MustChangePassword);
         Assert.Equal("", refused.Token);
@@ -292,7 +305,7 @@ public sealed class SuperadminDbTests : IAsyncLifetime
         Assert.False(await login.ChangePasswordAsync(
             "support@unesolutions.co.uk", "wrong-current-1", "new-password-1"));
         Assert.True(await login.ChangePasswordAsync(
-            "support@unesolutions.co.uk", SuperadminConstants.DefaultTemporaryPassword, "new-password-1"));
+            "support@unesolutions.co.uk", bootstrapTemporaryPassword, "new-password-1"));
 
         var signedIn = await login.AuthenticateAsync("support@unesolutions.co.uk", "new-password-1");
         Assert.NotNull(signedIn);
@@ -309,17 +322,23 @@ public sealed class SuperadminDbTests : IAsyncLifetime
 
         var login = LoginService();
         Assert.True(await login.ChangePasswordAsync(
-            "superadmin@blue", SuperadminConstants.DefaultTemporaryPassword, "tenant-password-1"));
+            "superadmin@blue", created.TemporaryPassword, "tenant-password-1"));
 
         var reset = await SuperadminService().ResetTenantSuperadminPasswordAsync(
             PlatformContext, created.Id, null);
         Assert.Equal("superadmin@blue", reset.Email);
-        Assert.Equal("temp1234", reset.TemporaryPassword);
+        // A fresh random temporary password, not the one the user was
+        // created with and never the old shared default.
+        Assert.NotNull(reset.TemporaryPassword);
+        Assert.Equal(16, reset.TemporaryPassword!.Length);
+        Assert.All(reset.TemporaryPassword, c => Assert.True(char.IsLetterOrDigit(c)));
+        Assert.NotEqual("temp1234", reset.TemporaryPassword);
+        Assert.NotEqual(created.TemporaryPassword, reset.TemporaryPassword);
         Assert.True(reset.MustChangePassword);
 
         var refused = await login.AuthenticateAsync("superadmin@blue", "tenant-password-1");
         Assert.Null(refused);
-        var mustChange = await login.AuthenticateAsync("superadmin@blue", "temp1234");
+        var mustChange = await login.AuthenticateAsync("superadmin@blue", reset.TemporaryPassword);
         Assert.NotNull(mustChange);
         Assert.True(mustChange!.MustChangePassword);
     }
@@ -337,7 +356,7 @@ public sealed class SuperadminDbTests : IAsyncLifetime
 
         var login = LoginService();
         // Disabled users cannot sign in, even with the right password.
-        var signedIn = await login.AuthenticateAsync("superadmin@delete", "temp1234");
+        var signedIn = await login.AuthenticateAsync("superadmin@delete", created.TemporaryPassword);
         Assert.Null(signedIn);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>

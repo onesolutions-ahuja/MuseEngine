@@ -11,16 +11,20 @@ namespace Platform.Modules.Studio;
 /// per-app token lifetime, and app custom permissions.
 ///
 /// Rules, from the frozen contract and the plan:
-/// - Save saves a version, max 10 versions, version 0 protected (never
-///   deleted; when version 11 comes, version 1 is deleted). Save never
-///   blocks: diagnostics are returned with the version, not refused.
+/// - Save saves a version: version 0 is protected (never deleted)
+///   and 10 edited versions are kept after it (v1 to v10); when the
+///   11th edited version comes, version 1 is deleted. That is the
+///   Store's rule too. Save never blocks: diagnostics are returned
+///   with the version, not refused.
 /// - Publish blocks broken links, incomplete formulas and code errors:
 ///   the design is validated and every @ binding is checked against
 ///   this tenant's objects and permissions first. Publish only starts
 ///   a job row for the Publish Worker; it never marks a version live
 ///   itself — the worker flips the live publication when the build
 ///   succeeds, so a version can never go live before the build
-///   finishes.
+///   finishes. The first publish of an app publishes version 0 and
+///   makes it live, like the Store's install; later publishes are
+///   v1 to v10.
 /// - The app default landing page can be changed; the converter reads
 ///   it from app_settings (landing_page), the canonical home from
 ///   migration 006. The design JSON is left as the user saved it and
@@ -33,7 +37,8 @@ namespace Platform.Modules.Studio;
 ///   through the same permission sets — there is no second permission
 ///   system.
 /// - Images are references only (assets-library URL or an @ field like
-///   user.photo). The backend never stores image bytes.
+///   user.photo). Studio itself never stores image bytes — uploads go
+///   to the Assets library, and the design holds /api/assets/{id}.
 /// - Every @ binding a version uses is recorded in
 ///   metadata_dependencies, so the Object Manager's unsafe-delete lock
 ///   (including old saved versions) sees Studio apps too.
@@ -187,8 +192,9 @@ public sealed class StudioService : IStudioService
         var maxNo = await store.GetMaxVersionNoAsync(connection, tenant.TenantId, appId, cancellationToken);
         if (StudioVersioning.NeedsRotation(await store.CountNonProtectedVersionsAsync(connection, tenant.TenantId, appId, cancellationToken)))
         {
-            // Max 10 versions: version 11 deletes version 1 first.
-            // Version 0 is protected and is never touched by rotation.
+            // Version 0 protected plus 10 edited versions: the 11th
+            // edited version deletes version 1 first. Version 0 is
+            // protected and is never touched by rotation.
             var oldest = await store.GetLowestNonProtectedVersionAsync(connection, tenant.TenantId, appId, cancellationToken);
             if (oldest is not null)
             {
@@ -248,6 +254,16 @@ public sealed class StudioService : IStudioService
     {
         await RequirePublishAppsAsync(tenant, cancellationToken);
 
+        // The Studio side polices version numbers itself, so it never
+        // depends on the publisher to do it: version 0 (the first
+        // publish, which makes it live) through version 10 may
+        // publish; anything else is not a version this app has.
+        if (!StudioVersioning.IsPublishableVersion(versionNo))
+        {
+            throw new InvalidOperationException(
+                $"Version {versionNo} cannot be published. Only version 0 (the first publish) through version {StudioVersioning.MaxEditedVersions} can be published.");
+        }
+
         StudioVersion version;
         await using (var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken))
         {
@@ -263,10 +279,13 @@ public sealed class StudioService : IStudioService
             throw new StudioPublishBlockedException(diagnostics);
         }
 
-        await using var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
-        var job = await store.CreatePublishJobAsync(connection, tenant.TenantId, appId, versionNo, version.Id, cancellationToken);
-        await AuditAsync(connection, tenant, "studio.app.publish", "app", appId.ToString(), new { versionNo, jobId = job.Id }, cancellationToken);
-        await connection.CommitAsync(cancellationToken);
+        // Renamed to jobConnection: the method already uses the name
+        // 'connection' inside the block above, and C# (CS0136) does not
+        // allow a second 'connection' in the method scope.
+        await using var jobConnection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
+        var job = await store.CreatePublishJobAsync(jobConnection, tenant.TenantId, appId, versionNo, version.Id, cancellationToken);
+        await AuditAsync(jobConnection, tenant, "studio.app.publish", "app", appId.ToString(), new { versionNo, jobId = job.Id }, cancellationToken);
+        await jobConnection.CommitAsync(cancellationToken);
         return job;
     }
 
@@ -435,7 +454,7 @@ public sealed class StudioService : IStudioService
         await store.GetAppByIdAsync(connection, tenant.TenantId, appId, cancellationToken)
             ?? throw new InvalidOperationException($"App '{appId}' was not found in this tenant.");
 
-    /// <summary>Editing apps needs manage_apps — unless nobody in the tenant holds it yet (bootstrap, same shape as the Store).</summary>
+    /// <summary>Editing apps needs manage_apps — unless nobody in the tenant holds it yet and the caller is the tenant superadmin (first-admin bootstrap). Any other signed-in user is refused even while nobody holds it.</summary>
     private async Task RequireManageAppsAsync(TenantContext tenant, CancellationToken cancellationToken)
     {
         var effective = await permissions.GetEffectivePermissionsAsync(tenant, cancellationToken);
@@ -443,14 +462,15 @@ public sealed class StudioService : IStudioService
         {
             return;
         }
-        if (!await permissions.HasAnySystemPermissionHolderAsync(tenant, "manage_apps", cancellationToken))
+        if (!await permissions.HasAnySystemPermissionHolderAsync(tenant, "manage_apps", cancellationToken)
+            && await permissions.IsTenantSuperadminAsync(tenant, cancellationToken))
         {
             return;
         }
         throw new PermissionDeniedException("You do not have permission to manage apps.");
     }
 
-    /// <summary>Publishing needs publish_apps — unless nobody in the tenant holds it yet (bootstrap).</summary>
+    /// <summary>Publishing needs publish_apps — unless nobody in the tenant holds it yet and the caller is the tenant superadmin (first-admin bootstrap). Any other signed-in user is refused even while nobody holds it.</summary>
     private async Task RequirePublishAppsAsync(TenantContext tenant, CancellationToken cancellationToken)
     {
         var effective = await permissions.GetEffectivePermissionsAsync(tenant, cancellationToken);
@@ -458,7 +478,8 @@ public sealed class StudioService : IStudioService
         {
             return;
         }
-        if (!await permissions.HasAnySystemPermissionHolderAsync(tenant, "publish_apps", cancellationToken))
+        if (!await permissions.HasAnySystemPermissionHolderAsync(tenant, "publish_apps", cancellationToken)
+            && await permissions.IsTenantSuperadminAsync(tenant, cancellationToken))
         {
             return;
         }

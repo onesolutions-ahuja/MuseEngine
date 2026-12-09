@@ -14,10 +14,12 @@ namespace Platform.Modules.NamedCredentials;
 /// token, never from the request body.
 /// <para/>
 /// Management calls need the <c>manage_credentials</c> system
-/// permission — except for the bootstrap: until anyone in the tenant
-/// holds manage_credentials, the first user may manage credentials,
-/// because there is nobody who could hold the permission yet. As soon
-/// as someone holds it, only holders get through. This matches the
+/// permission — except for the first-admin bootstrap: until anyone
+/// in the tenant holds manage_credentials, only the tenant
+/// superadmin (auto-created with the tenant) may manage
+/// credentials, because there is nobody who could hold the
+/// permission yet. Any other signed-in user is refused. As soon as
+/// someone holds it, only holders get through. This matches the
 /// Module 4 security bootstrap (manage_users) and Module 2
 /// (manage_objects).
 /// <para/>
@@ -297,11 +299,14 @@ public static class NamedCredentialEndpoints
 
     /// <summary>
     /// Credential admin gate: the caller needs manage_credentials —
-    /// unless nobody in the tenant holds manage_credentials yet
-    /// (bootstrap: the first user sets up credentials, because nobody
-    /// could hold the permission yet). As soon as someone holds it,
-    /// only holders get through. This matches the Module 4 security
-    /// bootstrap (manage_users) and Module 2 (manage_objects).
+    /// unless nobody in the tenant holds manage_credentials yet and
+    /// the caller is the tenant superadmin (first-admin bootstrap:
+    /// the tenant superadmin sets up credentials, because nobody
+    /// could hold the permission yet). Any other signed-in user is
+    /// refused even while nobody holds it. As soon as someone holds
+    /// it, only holders get through. This matches the Module 4
+    /// security bootstrap (manage_users) and Module 2
+    /// (manage_objects).
     /// </summary>
     private static async Task<bool> IsCredentialAdminAsync(TenantContext tenant, IPermissionService permissions)
     {
@@ -311,7 +316,8 @@ public static class NamedCredentialEndpoints
             return true;
         }
 
-        return !await permissions.HasAnyManageCredentialsHolderAsync(tenant);
+        return !await permissions.HasAnyManageCredentialsHolderAsync(tenant)
+            && await permissions.IsTenantSuperadminAsync(tenant);
     }
 
     private static object ToCredentialJson(CredentialDefinition definition, IReadOnlyList<CredentialSecretInfo>? secrets = null) => new

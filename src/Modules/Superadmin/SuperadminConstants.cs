@@ -6,8 +6,11 @@ namespace Platform.Modules.Superadmin;
 /// Superadmin is a permission set, NOT a separate login type. The
 /// platform superadmin is the first user, support@unesolutions.co.uk,
 /// in the platform tenant. A tenant superadmin is auto-created for
-/// every new tenant. Both start on the temporary password temp1234
-/// and must change it on first login (see LoginService).
+/// every new tenant. Both start on a freshly generated temporary
+/// password (see <see cref="Platform.Modules.Identity.PasswordHasher.GenerateTemporaryPassword"/>),
+/// returned once when the user is created, and must change it on
+/// first login (see LoginService). There is no shared default
+/// password.
 /// </summary>
 public static class SuperadminConstants
 {
@@ -20,14 +23,6 @@ public static class SuperadminConstants
 
     /// <summary>The first platform superadmin user, in the platform tenant.</summary>
     public const string SupportEmail = "support@unesolutions.co.uk";
-
-    /// <summary>
-    /// The temporary password every superadmin starts on. It must be
-    /// changed on first login, and the platform superadmin can reset
-    /// a tenant superadmin back to it. It is a documented default,
-    /// never a real password: change it at once.
-    /// </summary>
-    public const string DefaultTemporaryPassword = "temp1234";
 
     /// <summary>The platform superadmin's permission set (base profile).</summary>
     public const string PlatformSuperadminSetName = "Platform Superadmin";

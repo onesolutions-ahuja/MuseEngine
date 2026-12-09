@@ -7,7 +7,19 @@
 $ErrorActionPreference = "Stop"
 
 if (-not $env:DATABASE_URL) {
-    $env:DATABASE_URL = "Host=localhost;Port=5432;Database=museengine;Username=postgres;Password=postgres"
+    # The app login. It must be a limited login, never postgres and
+    # never a superuser: the API refuses to start as a superuser, and
+    # a superuser bypasses row-level security. Create it first (see
+    # README, database logins) and put its real password here, or set
+    # DATABASE_URL yourself before running this script.
+    $env:DATABASE_URL = "Host=localhost;Port=5432;Database=museengine;Username=museengine_app;Password=<set-a-password>"
+}
+if (-not $env:MUSEENGINE_MIGRATION_DATABASE_URL) {
+    # The separate migration login. Migrations run as this login, never
+    # as the app login: it owns the schema. Create it first (see README,
+    # database logins) and put its real password here. The --migrate
+    # path reads this through MigrationRunner.
+    $env:MUSEENGINE_MIGRATION_DATABASE_URL = "Host=localhost;Port=5432;Database=museengine;Username=museengine_migrations;Password=<set-a-password>"
 }
 if (-not $env:MUSEENGINE_TEST_CONNECTION_STRING) {
     $env:MUSEENGINE_TEST_CONNECTION_STRING = "Host=localhost;Port=5432;Database=museengine_test;Username=postgres;Password=postgres"

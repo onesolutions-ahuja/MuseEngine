@@ -17,10 +17,11 @@ maps to this repo, and what Phase 1 deliberately leaves out.
   AppSwitcher, NamedCredentials) is its own project and registers itself
   through `IModule`. Modules talk through interfaces, so one can be split
   into a service later without a redesign.
-- **Three runtime services.** `Platform.Api` (setup, metadata, security,
-  Studio), `PublishWorker` (the converter, run as a background job so a
-  long publish never blocks the API) and `AppRunner` (loads published
-  apps, checks app tokens and permissions).
+- **Two runtime services.** `Platform.Api` (setup, metadata, security,
+  Studio, and the in-process publisher — publish runs inside the API
+  as a background service, so a long publish never blocks Studio)
+  and `AppRunner` (loads published apps, checks app tokens and
+  permissions, runs generated handlers).
 - **Custom object data (later phases).** One shared `records` table, values
   in JSONB keyed by a fixed field id, plus a typed index table. Adding a
   field is a metadata insert, never an `ALTER TABLE`. Phase 1 does not
@@ -86,12 +87,14 @@ sees no tenant business data; a tenant superadmin logs in as
 that tenant, with the logs in that tenant. Tenant short name:
 first word of the name, lower-cased (`meta`); a clash gets a
 number (`meta2`). Platform email: `<slug>@unesolutions.co.uk`.
-Every superadmin starts on temp1234 and must change it on first
-login (step 2 refuses until changed). Deleting a tenant is a soft
-delete (status `deleted`, users disabled, data kept); the platform
-tenant can never be deleted. One-time setup:
-`POST /api/admin/bootstrap` (409 afterwards; disabled with
-`MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP=false`).
+Every superadmin starts on a freshly generated temporary
+password (16 random letters and digits, different per user — there
+is no shared default) and must change it on first login (step 2
+refuses until changed). Deleting a tenant is a soft delete (status
+`deleted`, users disabled, data kept); the platform tenant can never
+be deleted. One-time setup: `POST /api/admin/bootstrap` (409
+afterwards; disabled by default, enabled only when
+`MUSEENGINE_ALLOW_PLATFORM_BOOTSTRAP=true`).
 
 ## Phase 5 scope — Module 5 App Store
 
@@ -101,9 +104,9 @@ max + 1; same name by another tenant refused with 409; definition
 validated before writing), unlist (removes from the catalogue,
 blocks new installs), tenant apps (`apps`, `app_versions`,
 `app_publications`; RLS enabled and forced, plus the tenant id
-passed explicitly on every Store read/write, because local dev
-runs the API as the postgres superuser and a superuser bypasses
-RLS), one live publication per app (partial unique index), install
+passed explicitly on every Store read/write as defence in depth —
+the API now refuses to start as a database superuser, and a
+superuser bypasses RLS), one live publication per app (partial unique index), install
 = metadata upsert (reuse existing objects/fields, add missing
 ones, match fields forced indexed) + data upsert (match on an
 indexed text field: update if one matches, insert if none, error

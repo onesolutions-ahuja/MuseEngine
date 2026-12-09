@@ -51,6 +51,7 @@ public sealed class StoreApiTests : IClassFixture<WebApplicationFactory<Program>
     {
         Environment.SetEnvironmentVariable("DATABASE_URL", AppConnectionString);
         Environment.SetEnvironmentVariable("MUSEENGINE_TOKEN_SIGNING_KEY", TestSigningKey);
+        Environment.SetEnvironmentVariable("MUSEENGINE_KEY_VAULT_KEY", "test-key-vault-key-that-is-long-enough-123456");
         this.factory = factory;
         client = factory.CreateClient();
     }
@@ -102,8 +103,10 @@ public sealed class StoreApiTests : IClassFixture<WebApplicationFactory<Program>
         userId = Guid.NewGuid();
         otherTenantId = Guid.NewGuid();
         otherUserId = Guid.NewGuid();
-        await CreateUserAsync(admin, tenantId, userId, "store-api@example.com");
-        await CreateUserAsync(admin, otherTenantId, otherUserId, "store-api-other@example.com");
+        // Both tenants' first users are tenant superadmins, so the
+        // first-admin bootstrap applies to publishing and installing.
+        await CreateUserAsync(admin, tenantId, userId, "store-api@example.com", isTenantSuperadmin: true);
+        await CreateUserAsync(admin, otherTenantId, otherUserId, "store-api-other@example.com", isTenantSuperadmin: true);
         token = await LoginAsync("store-api@example.com");
         otherToken = await LoginAsync("store-api-other@example.com");
     }
@@ -242,7 +245,7 @@ public sealed class StoreApiTests : IClassFixture<WebApplicationFactory<Program>
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
-    private async Task CreateUserAsync(NpgsqlConnection admin, Guid tenant, Guid id, string email)
+    private async Task CreateUserAsync(NpgsqlConnection admin, Guid tenant, Guid id, string email, bool isTenantSuperadmin = false)
     {
         await using (var insertTenant = new NpgsqlCommand(
             "INSERT INTO tenants (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", admin))
@@ -253,13 +256,14 @@ public sealed class StoreApiTests : IClassFixture<WebApplicationFactory<Program>
         }
 
         await using (var user = new NpgsqlCommand(
-            "INSERT INTO users (tenant_id, id, email, password_hash, status) VALUES ($1, $2, $3, $4, 'active')",
+            "INSERT INTO users (tenant_id, id, email, password_hash, status, is_tenant_superadmin) VALUES ($1, $2, $3, $4, 'active', $5)",
             admin))
         {
             user.Parameters.AddWithValue(tenant);
             user.Parameters.AddWithValue(id);
             user.Parameters.AddWithValue(email);
             user.Parameters.AddWithValue(PasswordHasher.Hash("correct-password-1"));
+            user.Parameters.AddWithValue(isTenantSuperadmin);
             await user.ExecuteNonQueryAsync();
         }
 

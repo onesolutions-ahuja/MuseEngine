@@ -173,4 +173,77 @@ public sealed class DataResolverTests
         Assert.Throws<DataResolverException>(() =>
             DataResolverSql.BuildListSql(path, Guid.NewGuid(), limit: 20, offset: 0));
     }
+
+    [Fact]
+    public void MultiValue_ThreePathsOnSameObject_OneQueryWithInClause()
+    {
+        var sale = Obj("sale");
+        var total = Field(sale, "total", "number", "f_total");
+        var name = Field(sale, "name", "text", "f_name");
+        var item = Obj("item");
+        var itemField = Field(sale, "item", "lookup", "f_item", item.Id);
+        var category = Field(item, "categoryname", "text", "f_cat");
+        var p1 = PathFor("@sale.total", sale, [new ResolvedStep(sale, total, null)], total, sale);
+        var p2 = PathFor("@sale.name", sale, [new ResolvedStep(sale, name, null)], name, sale);
+        var p3 = PathFor("@sale.item.categoryname", sale,
+            [new ResolvedStep(sale, itemField, item), new ResolvedStep(item, category, null)],
+            category, item);
+        var recordId = Guid.NewGuid();
+
+        var query = DataResolverSql.BuildMultiValueSql([p1, p2, p3], Guid.NewGuid(), [recordId]);
+
+        // One SELECT for the whole page, not one per path.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(query.Sql, "SELECT"));
+        Assert.Contains("r0.id = ANY(@record_ids)", query.Sql);
+        Assert.Contains("(r0.data->>'f_total')::numeric AS v0", query.Sql);
+        Assert.Contains("r0.data->>'f_name' AS v1", query.Sql);
+        Assert.Contains("p2r1.data->>'f_cat' AS v2", query.Sql);
+        Assert.Contains("JOIN records p2r1 ON p2r1.id = (r0.data->>'f_item')::uuid", query.Sql);
+        var recordIds = Assert.IsType<Guid[]>(query.Parameters.Single(p => p.Name == "record_ids").Value);
+        Assert.Equal([recordId], recordIds);
+    }
+
+    [Fact]
+    public void MultiValue_LookupLeaf_ReturnsTargetRecordId()
+    {
+        var sale = Obj("sale");
+        var item = Obj("item");
+        var itemField = Field(sale, "item", "lookup", "f_item", item.Id);
+        var path = PathFor("@sale.item", sale, [new ResolvedStep(sale, itemField, item)], itemField, item);
+
+        var query = DataResolverSql.BuildMultiValueSql([path], Guid.NewGuid(), [Guid.NewGuid()]);
+
+        Assert.Contains("p0r1.id AS v0", query.Sql);
+    }
+
+    [Fact]
+    public void MultiValue_DifferentRootObjects_AreRefused()
+    {
+        var sale = Obj("sale");
+        var total = Field(sale, "total", "number", "f_total");
+        var other = Obj("other");
+        var note = Field(other, "note", "text", "f_note");
+        var p1 = PathFor("@sale.total", sale, [new ResolvedStep(sale, total, null)], total, sale);
+        var p2 = PathFor("@other.note", other, [new ResolvedStep(other, note, null)], note, other);
+
+        Assert.Throws<DataResolverException>(() =>
+            DataResolverSql.BuildMultiValueSql([p1, p2], Guid.NewGuid(), [Guid.NewGuid()]));
+    }
+
+    [Fact]
+    public void MultiValue_CredentialPath_AndNoPaths_AndNoRecords_AreRefused()
+    {
+        var sale = Obj("sale");
+        var total = Field(sale, "total", "number", "f_total");
+        var path = PathFor("@sale.total", sale, [new ResolvedStep(sale, total, null)], total, sale);
+        var credential = new ResolvedCredential(Guid.NewGuid(), "uber", "Uber", "api_key", "https://api.uber.com");
+        var credentialPath = new ResolvedPath(AtPathParser.Parse("@credential.uber"), [], null, null, null, IsTenant: false, credential);
+
+        Assert.Throws<DataResolverException>(() =>
+            DataResolverSql.BuildMultiValueSql([credentialPath], Guid.NewGuid(), [Guid.NewGuid()]));
+        Assert.Throws<DataResolverException>(() =>
+            DataResolverSql.BuildMultiValueSql([], Guid.NewGuid(), [Guid.NewGuid()]));
+        Assert.Throws<DataResolverException>(() =>
+            DataResolverSql.BuildMultiValueSql([path], Guid.NewGuid(), []));
+    }
 }

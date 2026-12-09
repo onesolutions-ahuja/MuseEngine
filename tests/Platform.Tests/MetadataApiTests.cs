@@ -47,6 +47,7 @@ public sealed class MetadataApiTests : IClassFixture<WebApplicationFactory<Progr
     {
         Environment.SetEnvironmentVariable("DATABASE_URL", AppConnectionString);
         Environment.SetEnvironmentVariable("MUSEENGINE_TOKEN_SIGNING_KEY", TestSigningKey);
+        Environment.SetEnvironmentVariable("MUSEENGINE_KEY_VAULT_KEY", "test-key-vault-key-that-is-long-enough-123456");
         this.factory = factory;
         client = factory.CreateClient();
     }
@@ -91,7 +92,9 @@ public sealed class MetadataApiTests : IClassFixture<WebApplicationFactory<Progr
 
         tenantId = Guid.NewGuid();
         userId = Guid.NewGuid();
-        await CreateUserAsync(admin, userId, "metadata-api@example.com");
+        // The test user is the tenant superadmin, so the first-admin
+        // bootstrap applies to them.
+        await CreateUserAsync(admin, userId, "metadata-api@example.com", isTenantSuperadmin: true);
         token = await LoginAsync("metadata-api@example.com");
     }
 
@@ -125,7 +128,7 @@ public sealed class MetadataApiTests : IClassFixture<WebApplicationFactory<Progr
         await delete.ExecuteNonQueryAsync();
     }
 
-    private async Task CreateUserAsync(NpgsqlConnection admin, Guid id, string email)
+    private async Task CreateUserAsync(NpgsqlConnection admin, Guid id, string email, bool isTenantSuperadmin = false)
     {
         await using (var tenant = new NpgsqlCommand(
             "INSERT INTO tenants (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING", admin))
@@ -136,13 +139,14 @@ public sealed class MetadataApiTests : IClassFixture<WebApplicationFactory<Progr
         }
 
         await using (var user = new NpgsqlCommand(
-            "INSERT INTO users (tenant_id, id, email, password_hash, status) VALUES ($1, $2, $3, $4, 'active')",
+            "INSERT INTO users (tenant_id, id, email, password_hash, status, is_tenant_superadmin) VALUES ($1, $2, $3, $4, 'active', $5)",
             admin))
         {
             user.Parameters.AddWithValue(tenantId);
             user.Parameters.AddWithValue(id);
             user.Parameters.AddWithValue(email);
             user.Parameters.AddWithValue(PasswordHasher.Hash("correct-password-1"));
+            user.Parameters.AddWithValue(isTenantSuperadmin);
             await user.ExecuteNonQueryAsync();
         }
 
@@ -174,10 +178,11 @@ public sealed class MetadataApiTests : IClassFixture<WebApplicationFactory<Progr
 
     /// <summary>
     /// Gives the test user full record access on one object, through
-    /// the security API itself (bootstrap: no permission sets exist
-    /// yet, so the first user may create the first set). Returns the
-    /// permission set id, so later fields can be granted on the same
-    /// set instead of creating a second base profile.
+    /// the security API itself (first-admin bootstrap: no permission
+    /// sets exist yet, so the tenant superadmin may create the first
+    /// set). Returns the permission set id, so later fields can be
+    /// granted on the same set instead of creating a second base
+    /// profile.
     /// </summary>
     private async Task<string> GrantRecordAccessAsync(string objectApiName, IReadOnlyList<string> fieldApiNames)
     {
@@ -224,8 +229,9 @@ public sealed class MetadataApiTests : IClassFixture<WebApplicationFactory<Progr
     [Fact]
     public async Task CreateObject_AndField_ThroughApi()
     {
-        // Bootstrap: no permission sets exist yet, so the first user
-        // may manage objects without holding manage_objects.
+        // Bootstrap: no permission sets exist yet, so the tenant
+        // superadmin may manage objects without holding
+        // manage_objects.
         var createObject = Authenticated(HttpMethod.Post, "/api/objects");
         createObject.Content = JsonContent.Create(new { label = "Sale Item" });
         using var created = await client.SendAsync(createObject);

@@ -29,6 +29,25 @@ public sealed record PlatformTokenClaims(
     DateTimeOffset ExpiresAt,
     string TokenId);
 
+/// <summary>
+/// An app token (per-app lifetime, from the plan): the same signed
+/// shape as the platform token, audience "app", carrying tenant_id,
+/// user_id, the app's slug, issued-at and expiry. The expiry is the
+/// app's configured lifetime (app_settings, 1 hour to 1 week), so an
+/// app token lives longer than the 4-hour platform token when the app
+/// says so. ParentTokenId is the platform token the app token was
+/// issued from: logging out revokes the platform token, and that
+/// revokes the app tokens issued from it too.
+/// </summary>
+public sealed record AppTokenClaims(
+    Guid TenantId,
+    Guid UserId,
+    string AppSlug,
+    DateTimeOffset IssuedAt,
+    DateTimeOffset ExpiresAt,
+    string TokenId,
+    string? ParentTokenId);
+
 public sealed class TokenSigningKeyProvider
 {
     public const string EnvironmentVariable = "MUSEENGINE_TOKEN_SIGNING_KEY";
@@ -67,8 +86,23 @@ public interface IPlatformTokenService
     /// <summary>Platform tokens live 4 hours (from the plan).</summary>
     public static readonly TimeSpan PlatformTokenLifetime = TimeSpan.FromHours(4);
 
+    /// <summary>The audience of an app token: "app". A platform token has audience "platform".</summary>
+    public static readonly string AppAudience = "app";
+
     string Issue(Guid tenantId, Guid userId, string audience, TimeSpan lifetime);
     PlatformTokenClaims? Validate(string token);
+
+    /// <summary>
+    /// Issues an app token for one published app: same signing key,
+    /// same HMAC shape, audience "app", expiry = the app's configured
+    /// lifetime. parentTokenId is the platform token it was issued
+    /// from (its revocation revokes this token too); null when issued
+    /// without one.
+    /// </summary>
+    string IssueAppToken(Guid tenantId, Guid userId, string appSlug, TimeSpan lifetime, string? parentTokenId = null);
+
+    /// <summary>Validates an app token: signature, audience "app", and its own expiry. Null when it must not be trusted.</summary>
+    AppTokenClaims? ValidateAppToken(string token);
 }
 
 public sealed class PlatformTokenService : IPlatformTokenService
@@ -113,6 +147,38 @@ public sealed class PlatformTokenService : IPlatformTokenService
             exp = claims.ExpiresAt.ToUnixTimeSeconds(),
             jti = claims.TokenId,
         });
+        return SignPayload(payload);
+    }
+
+    public string IssueAppToken(Guid tenantId, Guid userId, string appSlug, TimeSpan lifetime, string? parentTokenId = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(appSlug);
+        if (lifetime <= TimeSpan.Zero)
+        {
+            throw new ArgumentException("An app token lifetime must be longer than zero.", nameof(lifetime));
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var expiresAt = now.Add(lifetime);
+        var tokenId = Guid.NewGuid().ToString("N");
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            tid = tenantId,
+            uid = userId,
+            aud = IPlatformTokenService.AppAudience,
+            app = appSlug,
+            iat = now.ToUnixTimeSeconds(),
+            exp = expiresAt.ToUnixTimeSeconds(),
+            jti = tokenId,
+            ptj = parentTokenId,
+        });
+        return SignPayload(payload);
+    }
+
+    /// <summary>One signing step for both token kinds: the same key, the same HMAC shape.</summary>
+    private string SignPayload(string payload)
+    {
         var payloadBytes = Encoding.UTF8.GetBytes(payload);
 
         using var hmac = new HMACSHA256(signingKey);
@@ -121,7 +187,71 @@ public sealed class PlatformTokenService : IPlatformTokenService
         return Base64UrlEncode(payloadBytes) + "." + Base64UrlEncode(signature);
     }
 
-    public PlatformTokenClaims? Validate(string token)
+    public PlatformTokenClaims? Validate(string token) => Validate(token, DateTimeOffset.UtcNow);
+
+    /// <summary>Time-seam for tests: validates as of <paramref name="utcNow"/> instead of now, so an expiry can be checked without waiting.</summary>
+    internal PlatformTokenClaims? Validate(string token, DateTimeOffset utcNow)
+    {
+        var payload = VerifyToken(token, utcNow);
+        if (payload is null
+            || string.IsNullOrEmpty(payload.Audience)
+            || string.IsNullOrEmpty(payload.TokenId))
+        {
+            return null;
+        }
+
+        return new PlatformTokenClaims(
+            payload.TenantId,
+            payload.UserId,
+            payload.Audience,
+            payload.IssuedAt,
+            payload.ExpiresAt,
+            payload.TokenId);
+    }
+
+    public AppTokenClaims? ValidateAppToken(string token) => ValidateAppToken(token, DateTimeOffset.UtcNow);
+
+    /// <summary>Time-seam for tests, as <see cref="Validate(string, DateTimeOffset)"/>: validates as of <paramref name="utcNow"/>.</summary>
+    internal AppTokenClaims? ValidateAppToken(string token, DateTimeOffset utcNow)
+    {
+        var payload = VerifyToken(token, utcNow);
+        if (payload is null
+            || !string.Equals(payload.Audience, IPlatformTokenService.AppAudience, StringComparison.Ordinal)
+            || string.IsNullOrEmpty(payload.AppSlug)
+            || string.IsNullOrEmpty(payload.TokenId))
+        {
+            return null;
+        }
+
+        return new AppTokenClaims(
+            payload.TenantId,
+            payload.UserId,
+            payload.AppSlug,
+            payload.IssuedAt,
+            payload.ExpiresAt,
+            payload.TokenId,
+            payload.ParentTokenId);
+    }
+
+    /// <summary>One verified token payload, for both token kinds. Null fields mean the payload did not carry them.</summary>
+    private sealed record VerifiedPayload(
+        Guid TenantId,
+        Guid UserId,
+        string? Audience,
+        string? AppSlug,
+        string? TokenId,
+        string? ParentTokenId,
+        DateTimeOffset IssuedAt,
+        DateTimeOffset ExpiresAt);
+
+    /// <summary>
+    /// The shared validation core for both token kinds: two parts,
+    /// signature checked in constant time with the same key, payload
+    /// parsed, expiry enforced against <paramref name="utcNow"/>.
+    /// Returns null when the token must not be trusted. The caller
+    /// checks the audience and reads its own claims.
+    /// </summary>
+    private VerifiedPayload? VerifyToken(string token, DateTimeOffset utcNow)
     {
         if (string.IsNullOrWhiteSpace(token))
         {
@@ -165,20 +295,12 @@ public sealed class PlatformTokenService : IPlatformTokenService
 
         using var _ = document;
         var root = document.RootElement;
-        var audience = root.TryGetProperty("aud", out var audienceElement)
-            ? audienceElement.GetString()
-            : null;
-        var tokenId = root.TryGetProperty("jti", out var tokenIdElement)
-            ? tokenIdElement.GetString()
-            : null;
         if (!root.TryGetProperty("tid", out var tenantIdElement)
             || !root.TryGetProperty("uid", out var userIdElement)
             || !root.TryGetProperty("iat", out var issuedAtElement)
             || !root.TryGetProperty("exp", out var expiresAtElement)
             || !Guid.TryParse(tenantIdElement.GetString(), out var tenantId)
             || !Guid.TryParse(userIdElement.GetString(), out var userId)
-            || string.IsNullOrEmpty(audience)
-            || string.IsNullOrEmpty(tokenId)
             || !issuedAtElement.TryGetInt64(out var issuedAtSeconds)
             || !expiresAtElement.TryGetInt64(out var expiresAtSeconds))
         {
@@ -186,18 +308,24 @@ public sealed class PlatformTokenService : IPlatformTokenService
         }
 
         var expiresAt = DateTimeOffset.FromUnixTimeSeconds(expiresAtSeconds);
-        if (expiresAt <= DateTimeOffset.UtcNow)
+        if (expiresAt <= utcNow)
         {
             return null;
         }
 
-        return new PlatformTokenClaims(
+        return new VerifiedPayload(
             tenantId,
             userId,
-            audience,
+            root.TryGetProperty("aud", out var audienceElement) ? audienceElement.GetString() : null,
+            root.TryGetProperty("app", out var appElement) && appElement.ValueKind == JsonValueKind.String
+                ? appElement.GetString()
+                : null,
+            root.TryGetProperty("jti", out var tokenIdElement) ? tokenIdElement.GetString() : null,
+            root.TryGetProperty("ptj", out var parentElement) && parentElement.ValueKind == JsonValueKind.String
+                ? parentElement.GetString()
+                : null,
             DateTimeOffset.FromUnixTimeSeconds(issuedAtSeconds),
-            expiresAt,
-            tokenId);
+            expiresAt);
     }
 
     internal static string Base64UrlEncode(byte[] bytes) =>

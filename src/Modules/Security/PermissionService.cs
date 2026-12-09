@@ -66,11 +66,22 @@ public interface IPermissionService
     Task<bool> HasAnyManageObjectsHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// True when the caller is their tenant's superadmin (the user
+    /// the platform auto-creates with each tenant). Admin gates use
+    /// this for the first-admin bootstrap: while nobody holds a
+    /// permission yet, only the tenant superadmin may use it — any
+    /// other signed-in user is refused, so a second user cannot make
+    /// themself admin. Once someone holds the permission, only
+    /// holders may use it.
+    /// </summary>
+    Task<bool> IsTenantSuperadminAsync(TenantContext tenant, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// True when any assigned user holds the named system permission
-    /// in this tenant. Used as the bootstrap for admin gates: while
-    /// nobody holds it yet, any signed-in user may do the action, so
-    /// the first admin can be set up; once someone holds it, only
-    /// holders may.
+    /// in this tenant. This only reports whether anyone holds it; it
+    /// never grants access by itself. Admin gates combine it with
+    /// <see cref="IsTenantSuperadminAsync"/>: while nobody holds the
+    /// permission yet, only the tenant superadmin may do the action.
     /// </summary>
     Task<bool> HasAnySystemPermissionHolderAsync(TenantContext tenant, string systemPermission, CancellationToken cancellationToken = default);
     Task<bool> HasAnyManageCompanySettingHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default);
@@ -220,14 +231,22 @@ public sealed class PermissionService : IPermissionService
 
     /// <summary>
     /// True when any assigned user holds the manage_objects system
-    /// permission in this tenant. Used as the bootstrap for the
-    /// Object Manager admin gate: while nobody holds it yet, any
-    /// signed-in user may manage objects so the first admin can be
-    /// set up; once someone holds it, only holders may.
+    /// permission in this tenant. This only reports whether anyone
+    /// holds it; the Object Manager gate combines it with
+    /// <see cref="IsTenantSuperadminAsync"/>, so while nobody holds
+    /// it yet only the tenant superadmin may manage objects.
     /// </summary>
     public async Task<bool> HasAnyManageObjectsHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default)
     {
         return await HasAnySystemPermissionHolderAsync(tenant, "manage_objects", cancellationToken);
+    }
+
+    public async Task<bool> IsTenantSuperadminAsync(TenantContext tenant, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await connectionFactory.CreateTenantConnectionAsync(tenant, cancellationToken);
+        var isSuperadmin = await store.IsTenantSuperadminAsync(connection, tenant.UserId, cancellationToken);
+        await connection.CommitAsync(cancellationToken);
+        return isSuperadmin;
     }
 
     public async Task<bool> HasAnySystemPermissionHolderAsync(TenantContext tenant, string systemPermission, CancellationToken cancellationToken = default)
@@ -243,13 +262,13 @@ public sealed class PermissionService : IPermissionService
         return exists;
     }
 
-    /// <summary>True when any assigned user holds manage_company_setting in this tenant (Module 6 bootstrap).</summary>
+    /// <summary>True when any assigned user holds manage_company_setting in this tenant. The Company Setting gate combines it with IsTenantSuperadminAsync, so while nobody holds it yet only the tenant superadmin may edit.</summary>
     public async Task<bool> HasAnyManageCompanySettingHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default)
     {
         return await HasAnySystemPermissionHolderAsync(tenant, "manage_company_setting", cancellationToken);
     }
 
-    /// <summary>True when any assigned user holds manage_credentials in this tenant (Module 8 bootstrap).</summary>
+    /// <summary>True when any assigned user holds manage_credentials in this tenant. The credential gates combine it with IsTenantSuperadminAsync, so while nobody holds it yet only the tenant superadmin may manage credentials.</summary>
     public async Task<bool> HasAnyManageCredentialsHolderAsync(TenantContext tenant, CancellationToken cancellationToken = default)
     {
         return await HasAnySystemPermissionHolderAsync(tenant, "manage_credentials", cancellationToken);
