@@ -1,1 +1,23 @@
+# .NET
 bin/
+obj/
+*.user
+*.suo
+.vs/
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+# Local secrets and environment files. Never commit real keys.
+appsettings.*.json
+!appsettings.json
+!appsettings.Development.json
+*.env
+.env.*
+# OS
+.DS_Store
+Thumbs.db
+# Test results
+TestResults/
+*.trx
+coverage/
