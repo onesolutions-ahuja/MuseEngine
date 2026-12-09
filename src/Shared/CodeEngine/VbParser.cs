@@ -341,7 +341,7 @@ internal sealed class VbParser
         return [new VbCallStatement(expression, start.Line)];
     }
 
-    private VbExpression TryParseTarget()
+    private VbExpression? TryParseTarget()
     {
         if (Current.Kind != VbTokenKind.Identifier && !AtKeyword("Me"))
         {

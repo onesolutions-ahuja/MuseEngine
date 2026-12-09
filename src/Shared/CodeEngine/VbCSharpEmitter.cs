@@ -151,9 +151,9 @@ internal sealed class VbCSharpEmitter
             }
 
             case VbAssignStatement assign:
-                if (assign.Target is VbVariableExpression variable &&
+                if (assign.Target is VbVariableExpression targetVariable &&
                     _functionName is not null &&
-                    string.Equals(variable.Name, _functionName, StringComparison.OrdinalIgnoreCase))
+                    string.Equals(targetVariable.Name, _functionName, StringComparison.OrdinalIgnoreCase))
                 {
                     WriteLine($"return {EmitExpression(assign.Value)};");
                 }
