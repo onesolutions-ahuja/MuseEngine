@@ -1,5 +1,5 @@
-#Requires -Version 7
 # Run MuseEngine locally on Windows (localhost).
+# Works in Windows PowerShell 5.1 and PowerShell 7.
 # Prerequisites: .NET 10 SDK, Node.js 24, PostgreSQL 16 running locally,
 # Redis running locally (optional in Phase 1).
 # Run from the repo root:  powershell -ExecutionPolicy Bypass -File scripts/run-local.ps1
