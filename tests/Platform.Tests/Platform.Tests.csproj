@@ -23,8 +23,11 @@
     <ProjectReference Include="..\..\src\Modules\Metadata\Platform.Modules.Metadata.csproj" />
     <ProjectReference Include="..\..\src\Modules\NamedCredentials\Platform.Modules.NamedCredentials.csproj" />
     <ProjectReference Include="..\..\src\Modules\Security\Platform.Modules.Security.csproj" />
+    <ProjectReference Include="..\..\src\Modules\Studio\Platform.Modules.Studio.csproj" />
     <ProjectReference Include="..\..\src\Modules\Superadmin\Platform.Modules.Superadmin.csproj" />
     <ProjectReference Include="..\..\src\Platform.Api\Platform.Api.csproj" />
+    <ProjectReference Include="..\..\src\AppRunner\AppRunner.csproj" />
+    <ProjectReference Include="..\..\src\PublishWorker\PublishWorker.csproj" />
     <ProjectReference Include="..\..\src\Shared\CodeEngine\Platform.CodeEngine.csproj" />
     <ProjectReference Include="..\..\src\Shared\DataResolver\Platform.DataResolver.csproj" />
     <ProjectReference Include="..\..\src\Shared\Infrastructure\Platform.Infrastructure.csproj" />

@@ -41,12 +41,14 @@ public sealed class BuiltinMappingTests
     }
 
     [Fact]
-    public void Compiler_Reports_Not_Built_Yet()
+    public void Compiler_Compiles_A_Simple_Sub()
     {
+        // The compiler is built now (Module 3): a simple Sub compiles
+        // to hand-written-style C# instead of reporting NOT_BUILT.
         var result = new VbCodeCompiler().Compile("Sub SaveButton_Click()\nEnd Sub");
 
-        Assert.False(result.Success);
-        Assert.Null(result.GeneratedCSharp);
-        Assert.Contains(result.Diagnostics, d => d.Code == "COMPILER_NOT_BUILT");
+        Assert.True(result.Success);
+        Assert.NotNull(result.GeneratedCSharp);
+        Assert.Empty(result.Diagnostics);
     }
 }

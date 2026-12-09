@@ -3,6 +3,8 @@
 // invented here: every call below matches an endpoint that exists in
 // this copy (Modules 1, 2 and 4). Modules 5-8 have no endpoints in
 // this copy yet, so their screens are honest placeholders.
+import type { DesignDiagnostic } from './studio/design-model'
+
 const TOKEN_KEY = 'museengine_token'
 
 export function getToken(): string | null {
@@ -256,3 +258,20 @@ export const SYSTEM_PERMISSIONS = [
   'manage_objects',
   'manage_credentials',
 ] as const
+
+// App Studio (Module 3): compile one event's VB6-style code on the
+// server and get back the same DesignDiagnostic list Publish uses.
+// The editor calls this debounced; it never blocks Save.
+export const compileStudioCode = (appId: string, componentId: string, event: string, code: string) =>
+  api<{ diagnostics: DesignDiagnostic[] }>('/api/studio/compile', {
+    method: 'POST',
+    body: JSON.stringify({ appId, componentId, event, code }),
+  })
+
+// App Studio (Module 3): resolve one @ path, e.g. @sale.item.categoryname.
+// Used by the published-app runtime helper resolveData.
+export const resolveStudioPath = (path: string, recordId?: string) =>
+  api<{ path: string; value: unknown }>('/api/studio/resolve', {
+    method: 'POST',
+    body: JSON.stringify({ path, recordId }),
+  })

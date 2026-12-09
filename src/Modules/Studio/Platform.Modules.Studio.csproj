@@ -1,7 +1,16 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <ProjectReference Include="..\..\Modules\Identity\Platform.Modules.Identity.csproj" />
+    <ProjectReference Include="..\..\Modules\Metadata\Platform.Modules.Metadata.csproj" />
+    <ProjectReference Include="..\..\Modules\Security\Platform.Modules.Security.csproj" />
+    <ProjectReference Include="..\..\Shared\CodeEngine\Platform.CodeEngine.csproj" />
+    <ProjectReference Include="..\..\Shared\DataResolver\Platform.DataResolver.csproj" />
     <ProjectReference Include="..\..\Shared\Infrastructure\Platform.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" Version="9.0.3" />
   </ItemGroup>
 
   <PropertyGroup>

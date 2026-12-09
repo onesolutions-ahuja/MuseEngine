@@ -1,0 +1,140 @@
+// Pages panel: create pages, pick the layout for a page, and choose
+// the app's landing page. Exactly one page is the landing page.
+import { useState } from 'react'
+import type { Layout, StudioApp } from '../design-model'
+import { LAYOUT_SIZE } from '../design-model'
+
+interface Props {
+  app: StudioApp
+  activePageId: string
+  onSelectPage: (pageId: string) => void
+  onAddPage: (name: string, layout: Layout) => void
+  onDeletePage: (pageId: string) => void
+  onSetLanding: (pageId: string) => void
+  onLayoutChange: (pageId: string, layout: Layout, width?: number, height?: number) => void
+}
+
+const LAYOUT_LABELS: Record<Layout, string> = {
+  mobile: 'Mobile',
+  desktop: 'Desktop',
+  tablet: 'Tablet',
+  custom: 'Custom',
+}
+
+export default function PagesPanel(props: Props) {
+  const { app, activePageId } = props
+  const [newName, setNewName] = useState('')
+  const [newLayout, setNewLayout] = useState<Layout>('desktop')
+  const active = app.pages.find((p) => p.id === activePageId)
+
+  return (
+    <aside className="panel pages-panel">
+      <h2>Pages</h2>
+      <ul className="list">
+        {app.pages.map((page) => (
+          <li key={page.id} className={page.id === activePageId ? 'page-active' : ''}>
+            <button className="link page-name" onClick={() => props.onSelectPage(page.id)}>
+              {page.name}
+              <span className="tag">{LAYOUT_LABELS[page.layout]}</span>
+              {page.isLandingPage && <span className="tag">Landing</span>}
+            </button>
+            <span className="row">
+              {page.id !== activePageId && (
+                <button className="btn btn-sm btn-ghost" onClick={() => props.onSelectPage(page.id)}>
+                  Open
+                </button>
+              )}
+              {!page.isLandingPage && (
+                <button className="btn btn-sm btn-ghost" onClick={() => props.onSetLanding(page.id)}>
+                  Set as landing
+                </button>
+              )}
+              {app.pages.length > 1 && (
+                <button className="btn btn-sm btn-ghost btn-danger" onClick={() => props.onDeletePage(page.id)}>
+                  Delete
+                </button>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+
+      <h3>Add page</h3>
+      <label>
+        Page name
+        <input
+          value={newName}
+          onChange={(e) => setNewName(e.target.value)}
+          placeholder="e.g. Checkout"
+        />
+      </label>
+      <label>
+        Layout
+        <select value={newLayout} onChange={(e) => setNewLayout(e.target.value as Layout)}>
+          {(Object.keys(LAYOUT_LABELS) as Layout[]).map((l) => (
+            <option key={l} value={l}>
+              {LAYOUT_LABELS[l]}
+              {l !== 'custom' ? ` — ${LAYOUT_SIZE[l].width} × ${LAYOUT_SIZE[l].height}` : ''}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        className="btn btn-primary btn-block"
+        disabled={newName.trim() === ''}
+        onClick={() => {
+          props.onAddPage(newName.trim(), newLayout)
+          setNewName('')
+        }}
+      >
+        Add page
+      </button>
+
+      {active && (
+        <>
+          <h3>Layout of “{active.name}”</h3>
+          <label>
+            Layout
+            <select
+              value={active.layout}
+              onChange={(e) => props.onLayoutChange(active.id, e.target.value as Layout)}
+            >
+              {(Object.keys(LAYOUT_LABELS) as Layout[]).map((l) => (
+                <option key={l} value={l}>
+                  {LAYOUT_LABELS[l]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {active.layout === 'custom' && (
+            <div className="prop-grid">
+              <label>
+                Width
+                <input
+                  type="number"
+                  value={active.width}
+                  onChange={(e) =>
+                    props.onLayoutChange(active.id, 'custom', Math.max(200, Number(e.target.value) || 200), active.height)
+                  }
+                />
+              </label>
+              <label>
+                Height
+                <input
+                  type="number"
+                  value={active.height}
+                  onChange={(e) =>
+                    props.onLayoutChange(active.id, 'custom', active.width, Math.max(200, Number(e.target.value) || 200))
+                  }
+                />
+              </label>
+            </div>
+          )}
+          <p className="hint">
+            If a layout is designed, the canvas loads that size. Otherwise the page fits the screen.
+          </p>
+        </>
+      )}
+    </aside>
+  )
+}

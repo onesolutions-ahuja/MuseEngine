@@ -86,6 +86,7 @@ app.MapCompanySettingEndpoints();
 app.MapAppSwitcherEndpoints();
 app.MapNamedCredentialEndpoints();
 app.MapSuperadminEndpoints();
+app.MapStudioEndpoints();
 
 app.MapGet("/", (IReadOnlyList<IModule> registeredModules) => Results.Ok(new
 {

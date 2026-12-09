@@ -1,0 +1,160 @@
+/* Studio components — light theme, macOS look, small clean text. */
+
+.studio-component {
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+/* The wrapper carries the component's own style (background, border,
+   shadow, colour, font). Inner elements fill it and stay transparent. */
+.studio-component > * {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+}
+
+.studio-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: inherit;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.studio-text {
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.studio-input-wrap {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.studio-input-label {
+  font-size: 11px;
+  color: #6e6e73;
+}
+
+.studio-input {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 0;
+}
+
+.studio-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+}
+
+.studio-list-row {
+  padding: 6px 4px;
+  border-bottom: 1px solid #f0f0f2;
+  font-size: inherit;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.studio-list-row:last-child {
+  border-bottom: none;
+}
+
+.studio-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: inherit;
+  overflow: auto;
+  display: block;
+}
+
+.studio-table th,
+.studio-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid #f0f0f2;
+  white-space: nowrap;
+}
+
+.studio-table th {
+  font-size: 11px;
+  font-weight: 600;
+  color: #6e6e73;
+}
+
+.studio-no-data {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #6e6e73;
+  font-size: 12px;
+  font-style: italic;
+}
+
+.studio-image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.studio-image-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: #f5f5f7;
+  color: #6e6e73;
+  font-size: 12px;
+  padding: 8px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.studio-menubar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  overflow: hidden;
+}
+
+.studio-menuitem {
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+
+.studio-menuitem:hover {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.studio-container {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
