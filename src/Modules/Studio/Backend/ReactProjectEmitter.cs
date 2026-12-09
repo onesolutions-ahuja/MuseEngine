@@ -480,12 +480,18 @@ internal static class ReactProjectEmitter
 
         // Handler functions this component actually has, from its events
         // and bindings — only the ones the TypeScript converter emitted.
+        // A click handler also exists when the component only navigates
+        // (a targetPage with no OnClick code): the converter emits a
+        // navigate-only handle<Name>Click for that.
+        var hasClickHandler = hasHandler &&
+            (events.ContainsKey("OnClick") ||
+             (props.TryGetValue("targetPage", out var target) && !string.IsNullOrWhiteSpace(target)));
         var imports = new List<string>();
         if (hasHandler)
         {
             foreach (var (eventName, suffix) in EventSuffixes())
             {
-                if (events.ContainsKey(eventName))
+                if (events.ContainsKey(eventName) || (eventName == "OnClick" && hasClickHandler))
                 {
                     imports.Add($"handle{baseName}{suffix}");
                 }
@@ -557,7 +563,7 @@ internal static class ReactProjectEmitter
         {
             case "button":
             case "menuitem":
-                tsx.AppendLine($"    <button type=\"button\" className={JsonString(className)}{OnClickProp(events, baseName, hasHandler)}>{{{labelExpr}}}</button>");
+                tsx.AppendLine($"    <button type=\"button\" className={JsonString(className)}{(hasClickHandler ? $" onClick={{() => handle{baseName}Click()}}" : string.Empty)}>{{{labelExpr}}}</button>");
                 break;
             case "text":
                 tsx.AppendLine($"    <div className={JsonString(className)}>{{{labelExpr}}}</div>");
@@ -606,19 +612,6 @@ internal static class ReactProjectEmitter
         tsx.AppendLine("  );");
         tsx.AppendLine("}");
         return tsx.ToString();
-    }
-
-    private static string OnClickProp(
-        IReadOnlyDictionary<string, string> events,
-        string baseName,
-        bool hasHandler)
-    {
-        if (!events.ContainsKey("OnClick") || !hasHandler)
-        {
-            return string.Empty;
-        }
-
-        return $" onClick={{() => handle{baseName}Click()}}";
     }
 
     private static IEnumerable<(string Event, string Suffix)> EventSuffixes()

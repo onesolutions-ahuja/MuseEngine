@@ -2,6 +2,7 @@ using Platform.Api;
 using Platform.Infrastructure;
 using Platform.Infrastructure.Modules;
 using Platform.Modules.AppSwitcher;
+using Platform.Modules.Assets;
 using Platform.Modules.CompanySetting;
 using Platform.Modules.Identity;
 using Platform.Modules.Metadata;
@@ -30,15 +31,14 @@ if (args.Length == 2 && args[0] == "--hash-password")
 }
 
 // --migrate applies db/migrations/*.sql and exits. It is how a local
-// Windows run sets up its database for the first time.
+// Windows run sets up its database for the first time. Migrations run
+// as the separate migration login, never as the app login and never as
+// a superuser (see MigrationRunner.ResolveMigrationConnectionString).
 if (args.Contains("--migrate"))
 {
-    var connectionString = Environment.GetEnvironmentVariable("DATABASE_URL")
-        ?? builder.Configuration.GetConnectionString("MuseEngine")
-        ?? throw new InvalidOperationException(
-            "No database connection string. Set ConnectionStrings:MuseEngine or DATABASE_URL.");
     var migrationsDirectory = FindMigrationsDirectory();
-    var applied = await MigrationRunner.ApplyAsync(connectionString, migrationsDirectory);
+    var applied = await MigrationRunner.ApplyAsync(
+        builder.Configuration, migrationsDirectory, builder.Environment.IsDevelopment());
     Console.WriteLine(applied.Count == 0
         ? "Migrations: nothing new to apply."
         : $"Migrations applied: {string.Join(", ", applied)}");
@@ -58,6 +58,7 @@ IModule[] modules =
     new AppSwitcherModule(),
     new NamedCredentialsModule(),
     new SuperadminModule(),
+    new AssetsModule(),
 ];
 foreach (var module in modules)
 {
@@ -70,6 +71,10 @@ builder.Services.AddSingleton<IReadOnlyList<IModule>>(modules);
 // inside the API, so publish works with only the API and client
 // running (no PublishWorker process needed on Vishal's PC).
 builder.Services.AddHostedService<StudioPublishService>();
+
+// App Runner's registry: one shared registry so the /run endpoint
+// and the runner agree on which app versions are loaded.
+builder.Services.AddSingleton<AppRunner.AppBundleRegistry>();
 
 var app = builder.Build();
 
@@ -97,6 +102,13 @@ app.MapStudioEndpoints();
 
 // Published apps, served from the published-apps folder at /apps/<slug>.
 app.MapPublishedApps(builder.Configuration);
+
+// Published apps, run and called from the server: run a generated
+// handler (/run), run a Named Credential callout (/callout), and the
+// assets library the builder uses (/api/assets).
+app.MapAppRunEndpoints(builder.Configuration);
+app.MapAppCalloutEndpoints();
+app.MapAssetsEndpoints();
 
 app.MapGet("/", (IReadOnlyList<IModule> registeredModules) => Results.Ok(new
 {
