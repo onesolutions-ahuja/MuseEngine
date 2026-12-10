@@ -52,7 +52,7 @@ public sealed class CredentialEncryptionTests
         var (ciphertext, keyId) = await encryption.EncryptAsync(tenantId, "do-not-tamper");
 
         ciphertext[^1] ^= 0xFF;
-        await Assert.ThrowsAsync<CryptographicException>(() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
             encryption.DecryptAsync(tenantId, ciphertext, keyId));
     }
 
@@ -64,7 +64,7 @@ public sealed class CredentialEncryptionTests
 
         // A different tenant gets a different data key, so the stored
         // key id does not match and decryption is refused.
-        await Assert.ThrowsAsync<CryptographicException>(() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
             encryption.DecryptAsync(Guid.NewGuid(), ciphertext, keyId));
     }
 
@@ -72,7 +72,7 @@ public sealed class CredentialEncryptionTests
     public async Task Decrypt_TooShort_Fails()
     {
         var encryption = Encryption();
-        await Assert.ThrowsAsync<CryptographicException>(() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
             encryption.DecryptAsync(Guid.NewGuid(), [1, 2, 3], "some-key"));
     }
 

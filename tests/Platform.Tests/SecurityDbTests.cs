@@ -107,7 +107,7 @@ public sealed class SecurityDbTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await using var admin = await OpenAdminConnectionAsync();
-        await using var delete = new NpgsqlCommand(
+        await TestSql.ExecuteScriptAsync(admin,
             """
             DELETE FROM user_directory WHERE tenant_id = $1;
             DELETE FROM permission_set_assignments WHERE tenant_id = $1;
@@ -115,6 +115,7 @@ public sealed class SecurityDbTests : IAsyncLifetime
             DELETE FROM field_permissions WHERE tenant_id = $1;
             DELETE FROM system_permissions WHERE tenant_id = $1;
             DELETE FROM app_permissions WHERE tenant_id = $1;
+            DELETE FROM apps WHERE tenant_id = $1;
             DELETE FROM permission_versions WHERE tenant_id = $1;
             DELETE FROM permission_sets WHERE tenant_id = $1;
             DELETE FROM users WHERE tenant_id = $1;
@@ -122,9 +123,7 @@ public sealed class SecurityDbTests : IAsyncLifetime
             DELETE FROM audit_log WHERE tenant_id = $1;
             DELETE FROM tenants WHERE id = $1;
             """,
-            admin);
-        delete.Parameters.AddWithValue(tenantId);
-        await delete.ExecuteNonQueryAsync();
+            tenantId);
     }
 
     private TenantContext Context => new(tenantId, userId, TenantContext.PlatformAudience);
@@ -273,6 +272,19 @@ public sealed class SecurityDbTests : IAsyncLifetime
         var service = Service();
         var baseSet = await service.CreatePermissionSetAsync(Context, "Admin", "", isBaseProfile: true);
         var appId = Guid.NewGuid();
+
+        // app_permissions.app_id references apps, so the app must
+        // exist before a permission can be granted for it.
+        await using var admin = await OpenAdminConnectionAsync();
+        await using (var app = new NpgsqlCommand(
+            "INSERT INTO apps (tenant_id, id, slug, name, label) VALUES ($1, $2, 'test-app', 'test-app', 'Test App')",
+            admin))
+        {
+            app.Parameters.AddWithValue(tenantId);
+            app.Parameters.AddWithValue(appId);
+            await app.ExecuteNonQueryAsync();
+        }
+
         await service.SetSystemPermissionAsync(Context, baseSet, "manage_users", granted: true);
         await service.SetAppPermissionAsync(Context, baseSet, appId, "approve_refund", granted: true);
         await service.SetAppPermissionAsync(Context, baseSet, appId, "approve_refund", granted: true);

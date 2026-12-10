@@ -93,7 +93,7 @@ public sealed class AppSwitcherDbTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await using var admin = await OpenAdminConnectionAsync();
-        await using var delete = new NpgsqlCommand(
+        await TestSql.ExecuteScriptAsync(admin,
             """
             DELETE FROM app_publications WHERE tenant_id = $1;
             DELETE FROM app_versions WHERE tenant_id = $1;
@@ -112,9 +112,7 @@ public sealed class AppSwitcherDbTests : IAsyncLifetime
             DELETE FROM audit_log WHERE tenant_id = $1;
             DELETE FROM tenants WHERE id = $1;
             """,
-            admin);
-        delete.Parameters.AddWithValue(tenantId);
-        await delete.ExecuteNonQueryAsync();
+            tenantId);
     }
 
     private TenantContext Context => new(tenantId, userId, TenantContext.PlatformAudience);
@@ -420,7 +418,7 @@ public sealed class AppSwitcherDbTests : IAsyncLifetime
         Assert.Equal(appId, mine[0].Id);
         Assert.Null(await switcher.GetLaunchTargetAsync(Context, otherAppId));
 
-        await using var cleanup = new NpgsqlCommand(
+        await TestSql.ExecuteScriptAsync(admin,
             """
             DELETE FROM app_publications WHERE tenant_id = $1;
             DELETE FROM app_versions WHERE tenant_id = $1;
@@ -429,9 +427,7 @@ public sealed class AppSwitcherDbTests : IAsyncLifetime
             DELETE FROM audit_log WHERE tenant_id = $1;
             DELETE FROM tenants WHERE id = $1;
             """,
-            admin);
-        cleanup.Parameters.AddWithValue(otherTenantId);
-        await cleanup.ExecuteNonQueryAsync();
+            otherTenantId);
     }
 
     private async Task CreateUserAsync(NpgsqlConnection admin, Guid id, string email)

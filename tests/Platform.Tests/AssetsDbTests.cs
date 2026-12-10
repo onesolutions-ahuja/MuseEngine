@@ -102,16 +102,14 @@ public sealed class AssetsDbTests : IAsyncLifetime
         await using var admin = await OpenAdminConnectionAsync();
         foreach (var tenant in new[] { tenantId, otherTenantId })
         {
-            await using var delete = new NpgsqlCommand(
+            await TestSql.ExecuteScriptAsync(admin,
                 """
                 DELETE FROM assets WHERE tenant_id = $1;
                 DELETE FROM user_directory WHERE tenant_id = $1;
                 DELETE FROM users WHERE tenant_id = $1;
                 DELETE FROM tenants WHERE id = $1;
                 """,
-                admin);
-            delete.Parameters.AddWithValue(tenant);
-            await delete.ExecuteNonQueryAsync();
+                tenant);
         }
 
         if (Directory.Exists(rootPath))

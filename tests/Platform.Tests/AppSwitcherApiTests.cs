@@ -128,7 +128,7 @@ public sealed class AppSwitcherApiTests : IClassFixture<WebApplicationFactory<Pr
     public async Task DisposeAsync()
     {
         await using var admin = await OpenAdminConnectionAsync();
-        await using var delete = new NpgsqlCommand(
+        await TestSql.ExecuteScriptAsync(admin,
             """
             DELETE FROM app_publications WHERE tenant_id = $1;
             DELETE FROM app_versions WHERE tenant_id = $1;
@@ -147,11 +147,9 @@ public sealed class AppSwitcherApiTests : IClassFixture<WebApplicationFactory<Pr
             DELETE FROM audit_log WHERE tenant_id = $1;
             DELETE FROM tenants WHERE id = $1;
             """,
-            admin);
-        delete.Parameters.AddWithValue(tenantId);
-        await delete.ExecuteNonQueryAsync();
+            tenantId);
 
-        await using var deleteOther = new NpgsqlCommand(
+        await TestSql.ExecuteScriptAsync(admin,
             """
             DELETE FROM app_publications WHERE tenant_id = $1;
             DELETE FROM app_versions WHERE tenant_id = $1;
@@ -160,9 +158,7 @@ public sealed class AppSwitcherApiTests : IClassFixture<WebApplicationFactory<Pr
             DELETE FROM audit_log WHERE tenant_id = $1;
             DELETE FROM tenants WHERE id = $1;
             """,
-            admin);
-        deleteOther.Parameters.AddWithValue(otherTenantId);
-        await deleteOther.ExecuteNonQueryAsync();
+            otherTenantId);
     }
 
     [Fact]

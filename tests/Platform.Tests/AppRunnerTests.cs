@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using System.Text.Json;
 using AppRunner;
 
@@ -34,6 +36,17 @@ public sealed class AppRunnerTests
         return root;
     }
 
+    /// <summary>
+    /// Checks whether an unloaded load context is still alive. This
+    /// must be a separate non-inlined method: calling
+    /// <c>weak.TryGetTarget(out _)</c> directly in the test keeps the
+    /// returned strong reference alive in the test method's frame, so
+    /// the context can never be collected while the test is running
+    /// and the unload check always fails.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsAlive(WeakReference<AssemblyLoadContext> weak) => weak.TryGetTarget(out _);
+
     [Fact]
     public void Load_Then_Switch_Unloads_The_Old_Version()
     {
@@ -57,13 +70,13 @@ public sealed class AppRunnerTests
 
             var weak = registry.LastUnloadedContext;
             Assert.NotNull(weak);
-            for (var i = 0; i < 10 && weak.TryGetTarget(out _); i++)
+            for (var i = 0; i < 10 && IsAlive(weak); i++)
             {
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
             }
 
-            Assert.False(weak.TryGetTarget(out _));
+            Assert.False(IsAlive(weak));
         }
         finally
         {

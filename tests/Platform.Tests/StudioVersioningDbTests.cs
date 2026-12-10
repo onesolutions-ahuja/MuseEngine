@@ -114,7 +114,7 @@ public sealed class StudioVersioningDbTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await using var admin = await OpenAdminConnectionAsync();
-        await using var delete = new NpgsqlCommand(
+        await TestSql.ExecuteScriptAsync(admin,
             """
             DELETE FROM studio_publish_jobs WHERE tenant_id = $1;
             DELETE FROM studio_app_custom_permissions WHERE tenant_id = $1;
@@ -128,6 +128,7 @@ public sealed class StudioVersioningDbTests : IAsyncLifetime
             DELETE FROM metadata_dependencies WHERE tenant_id = $1;
             DELETE FROM field_set_members WHERE tenant_id = $1;
             DELETE FROM field_sets WHERE tenant_id = $1;
+            UPDATE objects SET name_field_id = NULL WHERE tenant_id = $1;
             DELETE FROM fields WHERE tenant_id = $1;
             DELETE FROM objects WHERE tenant_id = $1;
             DELETE FROM user_directory WHERE tenant_id = $1;
@@ -142,9 +143,7 @@ public sealed class StudioVersioningDbTests : IAsyncLifetime
             DELETE FROM audit_log WHERE tenant_id = $1;
             DELETE FROM tenants WHERE id = $1;
             """,
-            admin);
-        delete.Parameters.AddWithValue(tenantId);
-        await delete.ExecuteNonQueryAsync();
+            tenantId);
     }
 
     private static JsonElement Design() => JsonSerializer.Deserialize<JsonElement>("""

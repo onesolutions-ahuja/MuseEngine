@@ -251,7 +251,22 @@ internal sealed class VbParser
                 case "DO":
                     return [ParseDo()];
                 case "SELECT":
-                    return [ParseSelect()];
+                    // "Select" is a VB keyword, so it reaches this switch
+                    // before the raw-SQL check below. Only "Select Case"
+                    // is a real VB statement; anything else starting with
+                    // Select (for example "SELECT * FROM sale") is raw SQL.
+                    if (PeekAt(1).Kind == VbTokenKind.Keyword
+                        && string.Equals(PeekAt(1).Text, "Case", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return [ParseSelect()];
+                    }
+
+                    _diagnostics.Add(new CodeDiagnostic(
+                        "FORBIDDEN_RAW_SQL",
+                        "Raw SQL ('Select') is forbidden in user code. Use @ data bindings instead.",
+                        start.Line));
+                    SkipToNextLine();
+                    return [];
                 case "EXIT":
                     return [ParseExit()];
                 case "CALL":
@@ -324,10 +339,13 @@ internal sealed class VbParser
 
             // Bare call with arguments and no parentheses: DoSomething x, y.
             // Only when the next token can start an argument (a value, an
-            // @ path, or a parenthesised argument) — not an operator.
+            // @ path, or a minus sign) — not an operator, and not "(":
+            // "DoSomething()" is a parenthesised call with no arguments,
+            // which ParseExpression handles; the bare-call path would
+            // read the "(" as the start of a value and fail on ")".
             var next = PeekAt(1);
             var startsArgument = next.Kind is VbTokenKind.Number or VbTokenKind.String or VbTokenKind.Identifier
-                || (next.Kind == VbTokenKind.Symbol && next.Text is "@" or "(" or "-");
+                || (next.Kind == VbTokenKind.Symbol && next.Text is "@" or "-");
             if (startsArgument)
             {
                 var callName = Advance().Text;

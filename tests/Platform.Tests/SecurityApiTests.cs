@@ -107,7 +107,7 @@ public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Progr
         tenantIds.AddRange(extraTenantIds);
         foreach (var doomed in tenantIds)
         {
-            await using var delete = new NpgsqlCommand(
+            await TestSql.ExecuteScriptAsync(admin,
                 """
                 DELETE FROM user_directory WHERE tenant_id = $1;
                 DELETE FROM permission_set_assignments WHERE tenant_id = $1;
@@ -122,9 +122,7 @@ public sealed class SecurityApiTests : IClassFixture<WebApplicationFactory<Progr
                 DELETE FROM audit_log WHERE tenant_id = $1;
                 DELETE FROM tenants WHERE id = $1;
                 """,
-                admin);
-            delete.Parameters.AddWithValue(doomed);
-            await delete.ExecuteNonQueryAsync();
+                doomed);
         }
     }
 

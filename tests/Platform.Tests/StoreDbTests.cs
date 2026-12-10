@@ -124,9 +124,9 @@ public sealed class StoreDbTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await using var admin = await OpenAdminConnectionAsync();
-        foreach (var tenant in new[] { tenantId, otherTenantId })
+        foreach (var tenant in new[] { otherTenantId, tenantId }) // installer first: its installed apps point at the publisher tenant
         {
-            await using var delete = new NpgsqlCommand(
+            await TestSql.ExecuteScriptAsync(admin,
                 """
                 DELETE FROM app_publications WHERE tenant_id = $1;
                 DELETE FROM app_versions WHERE tenant_id = $1;
@@ -140,6 +140,7 @@ public sealed class StoreDbTests : IAsyncLifetime
                 DELETE FROM metadata_dependencies WHERE tenant_id = $1;
                 DELETE FROM field_set_members WHERE tenant_id = $1;
                 DELETE FROM field_sets WHERE tenant_id = $1;
+                UPDATE objects SET name_field_id = NULL WHERE tenant_id = $1;
                 DELETE FROM fields WHERE tenant_id = $1;
                 DELETE FROM objects WHERE tenant_id = $1;
                 DELETE FROM user_directory WHERE tenant_id = $1;
@@ -154,9 +155,7 @@ public sealed class StoreDbTests : IAsyncLifetime
                 DELETE FROM audit_log WHERE tenant_id = $1;
                 DELETE FROM tenants WHERE id = $1;
                 """,
-                admin);
-            delete.Parameters.AddWithValue(tenant);
-            await delete.ExecuteNonQueryAsync();
+                tenant);
         }
     }
 

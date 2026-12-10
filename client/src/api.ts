@@ -75,6 +75,13 @@ export async function loginStep2(email: string, password: string): Promise<Login
   return data
 }
 
+export async function changePassword(email: string, currentPassword: string, newPassword: string): Promise<void> {
+  await api('/api/login/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ email, currentPassword, newPassword }),
+  })
+}
+
 export async function logout(): Promise<void> {
   try {
     await api('/api/login/logout', { method: 'POST' })

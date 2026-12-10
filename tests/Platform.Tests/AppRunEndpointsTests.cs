@@ -110,8 +110,11 @@ public sealed class AppRunEndpointsTests
     public async Task Authenticate_Rejects_An_Expired_App_Token()
     {
         var tokens = new PlatformTokenService(SigningKey);
-        // Issued with a lifetime that is already over.
-        var token = tokens.IssueAppToken(Guid.NewGuid(), Guid.NewGuid(), "till", TimeSpan.FromSeconds(-1));
+        // Issued with a 1-second lifetime, then allowed to expire:
+        // IssueAppToken refuses a zero or negative lifetime, so an
+        // already-expired token cannot be issued directly.
+        var token = tokens.IssueAppToken(Guid.NewGuid(), Guid.NewGuid(), "till", TimeSpan.FromSeconds(1));
+        await Task.Delay(TimeSpan.FromSeconds(2));
 
         var caller = await AppRunEndpoints.AuthenticateAsync(RequestWithToken(token), new FakeLoginService(tokens));
 
