@@ -773,12 +773,21 @@ Two logins, never `postgres` and never a superuser for the app:
 - `museengine_migrations` — the migration login. It owns the schema
   and runs the migrations. Nothing else uses it.
 
-Create them once, as `postgres` (or your DBA), with real passwords —
-never put a real password in the repo; the connection strings in
-`appsettings.json` and the run scripts carry `<set-a-password>`
-placeholders, and the `DATABASE_URL` /
-`MUSEENGINE_MIGRATION_DATABASE_URL` environment variables override
-them:
+Create them once with the setup script — it asks for the `postgres`
+password once, creates both logins, and saves their passwords in
+`.env.local` (git-ignored, never committed), where `run-local.ps1`
+picks them up. Run from the repo root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/setup-db-logins.ps1
+```
+
+Or create them by hand in `psql` (not in PowerShell — PowerShell does
+not understand SQL), as `postgres`, with real passwords — never put a
+real password in the repo; the connection strings in `appsettings.json`
+and the run scripts carry `<set-a-password>` placeholders, and the
+`DATABASE_URL` / `MUSEENGINE_MIGRATION_DATABASE_URL` environment
+variables override them:
 
 ```sql
 CREATE ROLE museengine_app LOGIN PASSWORD '<app-password>';
